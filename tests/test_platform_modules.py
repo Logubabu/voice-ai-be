@@ -267,11 +267,11 @@ async def test_telecalling_voice_bridge_crm_and_uptime_ssrf(client: AsyncClient)
         )
         assert ssrf.status_code == 422, f"SSRF failed to block {blocked_url}"
 
-    # Provider health includes Tiny ASR and Omni Voice
+    # Provider health includes Tiny ASR, Omni Voice, Sherpa-ONNX, Vosk, Moonshine, Qwen3-ASR
     health = (await client.get("/api/v1/health/providers")).json()
     names = {p["name"] for p in health["providers"]}
-    assert "tiny_asr" in names
-    assert "omni_voice" in names
+    for expected in ["tiny_asr", "omni_voice", "sherpa_onnx", "vosk", "moonshine", "qwen3_asr"]:
+        assert expected in names
 
     # Voice FE credential login -> self-describing API key -> X-API-Key access
     client.cookies.clear()

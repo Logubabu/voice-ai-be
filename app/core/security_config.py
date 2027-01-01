@@ -13,7 +13,7 @@ class SecuritySettings(BaseSettings):
 
     jwt_secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
+    access_token_expire_minutes: int = 60  # 1 hour
     refresh_token_expire_days: int = 7
     encryption_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
     cookie_secure: bool = False

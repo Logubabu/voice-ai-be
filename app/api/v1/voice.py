@@ -9,12 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import AuthContext, get_auth_context
-from app.core.constants import ACCESS_COOKIE_NAME, ConversationStatus
+from app.core.constants import (
+    ACCESS_COOKIE_NAME,
+    API_KEY_DISPLAY_LEN,
+    ConversationStatus,
+    EntitlementStatus,
+)
 from app.core.errors import NotFoundError
-from app.core.security import decode_token
+from app.core.security import decode_token, verify_hash_constant_time
 from app.database.session import get_db, get_session_factory
 from app.models.agent import Agent, AgentConfiguration
 from app.models.conversation import Conversation, ConversationMessage
+from app.models.platform import ApiKey
 from app.schemas.platform import ConversationCreateRequest, ConversationResponse
 from app.voice.pipeline import VoicePipelineRunner, voice_sessions
 
@@ -118,21 +124,66 @@ async def interrupt_voice_session(
     return {"interrupted": voice_sessions.interrupt(session_id)}
 
 
+async def _resolve_ws_api_key_org(db: AsyncSession, raw_key: str) -> str | None:
+    prefix = raw_key[:API_KEY_DISPLAY_LEN]
+    candidates = (
+        (
+            await db.execute(
+                select(ApiKey).where(ApiKey.key_prefix == prefix, ApiKey.revoked_at.is_(None))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = datetime.now(UTC)
+    for key in candidates:
+        if verify_hash_constant_time(raw_key, key.key_hash):
+            if key.status != EntitlementStatus.ACTIVE or key.suspended_at is not None:
+                return None
+            if key.expires_at and key.expires_at.replace(tzinfo=UTC) < now:
+                return None
+            return key.organization_id
+    return None
+
+
 @router.websocket("/ws/{session_id}")
 async def voice_websocket(websocket: WebSocket, session_id: str) -> None:
     """Authenticated bidirectional WebSocket endpoint for real-time text/audio turns & barge-in."""
-    token = websocket.query_params.get("token") or websocket.cookies.get(ACCESS_COOKIE_NAME)
-    if not token:
-        await websocket.close(code=4401, reason="Authentication required.")
-        return
-    try:
-        payload = decode_token(token, expected_type="access")
-        org_id = str(payload.get("org_id", ""))
-    except Exception:
-        await websocket.close(code=4401, reason="Invalid token.")
-        return
-
     await websocket.accept()
+    org_id = ""
+    token = websocket.query_params.get("token") or websocket.cookies.get(ACCESS_COOKIE_NAME)
+    header_api_key = websocket.headers.get("x-api-key")
+
+    if token:
+        try:
+            payload = decode_token(token, expected_type="access")
+            org_id = str(payload.get("org_id", ""))
+        except Exception:
+            await websocket.close(code=4401, reason="Invalid token.")
+            return
+    elif header_api_key:
+        async with get_session_factory()() as auth_db:
+            org_id = (await _resolve_ws_api_key_org(auth_db, header_api_key)) or ""
+        if not org_id:
+            await websocket.close(code=4401, reason="Invalid API key.")
+            return
+    else:
+        # Browser WebSocket clients send API key in initial session.auth/session.config frame
+        try:
+            first_msg = await websocket.receive_json()
+        except Exception:
+            await websocket.close(code=4401, reason="Authentication required.")
+            return
+        raw_key = str(first_msg.get("api_key", "")).strip()
+        if not raw_key:
+            await websocket.close(code=4401, reason="Authentication required.")
+            return
+        async with get_session_factory()() as auth_db:
+            org_id = (await _resolve_ws_api_key_org(auth_db, raw_key)) or ""
+        if not org_id:
+            await websocket.close(code=4401, reason="Invalid or expired API key.")
+            return
+
     cancel_event = voice_sessions.register(session_id)
 
     async with get_session_factory()() as db:
@@ -185,9 +236,11 @@ async def voice_websocket(websocket: WebSocket, session_id: str) -> None:
             while True:
                 data = await websocket.receive_json()
                 msg_type = str(data.get("type", ""))
-                if msg_type == "interrupt":
+                if msg_type in {"interrupt", "barge_in"}:
                     voice_sessions.interrupt(session_id)
                     await emit({"type": "interrupted", "message": "Active response interrupted."})
+                elif msg_type in {"session.auth", "session.config"}:
+                    continue
                 elif msg_type == "ping":
                     await emit({"type": "pong"})
                 elif msg_type == "user_text":

@@ -79,6 +79,12 @@ class TTSProviderName(StrEnum):
 
     PIPER = "piper"
     OMNI_VOICE = "omni_voice"
+    QWEN3_TTS = "qwen3_tts"
+    CHATTERBOX = "chatterbox"
+    KOKORO_82M = "kokoro_82m"
+    COSYVOICE_3 = "cosyvoice_3"
+    POCKET_TTS = "pocket_tts"
+    FS_TTS = "fs_tts"
     ELEVENLABS = "elevenlabs"
     OPENAI = "openai"
     SARVAM = "sarvam"

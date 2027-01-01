@@ -44,6 +44,12 @@ class ProviderSettings(BaseSettings):
     piper_model_path: str = ""
     omni_voice_url: str = ""
     omni_voice_default_voice: str = "mithra-omni-en"
+    qwen3_tts_url: str = ""
+    chatterbox_url: str = ""
+    kokoro_82m_url: str = ""
+    cosyvoice_3_url: str = ""
+    pocket_tts_url: str = ""
+    fs_tts_url: str = ""
     searxng_base_url: str = "http://localhost:8080"
     local_embedding_model: str = "all-MiniLM-L6-v2"
 

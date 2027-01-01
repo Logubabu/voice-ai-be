@@ -246,6 +246,70 @@ class OmniVoiceTTSProvider(TTSProvider):
             )
 
 
+class OpenSourceHttpTTSProvider(TTSProvider):
+    """Self-hosted open-source TTS HTTP adapter."""
+
+    is_paid = False
+
+    def __init__(
+        self, name: str, server_url: str, env_var: str, local_pkg: str | None = None
+    ) -> None:
+        self.name = name
+        self.server_url = server_url.rstrip("/")
+        self.env_var = env_var
+        self.local_pkg = local_pkg
+
+    async def synthesize(
+        self, text: str, *, voice_id: str = "default", speed: float = 1.0
+    ) -> bytes:
+        if not self.server_url:
+            raise ProviderConfigurationError(f"{self.env_var} is not configured.")
+        payload = {"text": text, "voice": voice_id, "speed": speed}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(f"{self.server_url}/synthesize", json=payload)
+            resp.raise_for_status()
+            return resp.content
+
+    async def health_check(self) -> ProviderHealth:
+        import importlib.util
+
+        if self.server_url:
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    resp = await client.get(f"{self.server_url}/health")
+                    ok = resp.status_code < 500
+                return ProviderHealth(
+                    name=self.name,
+                    category="tts",
+                    enabled=True,
+                    healthy=ok,
+                    is_paid=False,
+                    message=f"{self.name} reachable." if ok else f"{self.name} returned error.",
+                )
+            except Exception as exc:
+                return ProviderHealth(
+                    name=self.name,
+                    category="tts",
+                    enabled=True,
+                    healthy=False,
+                    is_paid=False,
+                    message=f"{self.name} unreachable: {type(exc).__name__}",
+                )
+        pkg_ok = bool(self.local_pkg and importlib.util.find_spec(self.local_pkg) is not None)
+        return ProviderHealth(
+            name=self.name,
+            category="tts",
+            enabled=pkg_ok,
+            healthy=pkg_ok,
+            is_paid=False,
+            message=(
+                f"{self.name} local package ready."
+                if pkg_ok
+                else f"{self.env_var} not set (optional)."
+            ),
+        )
+
+
 def build_tts_provider(name: str | None = None) -> TTSProvider:
     """Resolve a TTS provider strictly enforcing disabled flags."""
     cfg = get_settings().providers
@@ -254,6 +318,17 @@ def build_tts_provider(name: str | None = None) -> TTSProvider:
         return PiperTTSProvider(cfg.piper_binary_path, cfg.piper_model_path)
     if target == TTSProviderName.OMNI_VOICE:
         return OmniVoiceTTSProvider(cfg.omni_voice_url, cfg.omni_voice_default_voice)
+    oss_http_map: dict[str, tuple[str, str, str | None]] = {
+        TTSProviderName.QWEN3_TTS: (cfg.qwen3_tts_url, "QWEN3_TTS_URL", None),
+        TTSProviderName.CHATTERBOX: (cfg.chatterbox_url, "CHATTERBOX_URL", "chatterbox"),
+        TTSProviderName.KOKORO_82M: (cfg.kokoro_82m_url, "KOKORO_82M_URL", "kokoro"),
+        TTSProviderName.COSYVOICE_3: (cfg.cosyvoice_3_url, "COSYVOICE_3_URL", None),
+        TTSProviderName.POCKET_TTS: (cfg.pocket_tts_url, "POCKET_TTS_URL", "pocket_tts"),
+        TTSProviderName.FS_TTS: (cfg.fs_tts_url, "FS_TTS_URL", None),
+    }
+    if target in oss_http_map:
+        url, env_var, local_pkg = oss_http_map[target]
+        return OpenSourceHttpTTSProvider(target, url, env_var, local_pkg)
     if target == TTSProviderName.ELEVENLABS:
         return OptionalExternalTTSProvider(
             TTSProviderName.ELEVENLABS, cfg.elevenlabs_enabled, cfg.elevenlabs_api_key

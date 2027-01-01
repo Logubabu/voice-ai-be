@@ -19,11 +19,29 @@ router = APIRouter(prefix="/voice-bridge", tags=["voice-bridge"])
 
 # Languages verified against configured open-source STT/TTS/LLM capabilities
 PROVIDER_LANGUAGE_CAPABILITIES: dict[str, list[str]] = {
-    "faster_whisper": ["en", "es", "fr", "de", "hi", "ta", "te", "kn", "ml", "ja", "zh", "ar"],
+    "faster_whisper": [
+        "en",
+        "hi",
+        "ta",
+        "te",
+        "kn",
+        "ml",
+        "bn",
+        "mr",
+        "gu",
+        "es",
+        "fr",
+        "de",
+        "ja",
+        "zh",
+        "ar",
+    ],
     "tiny_asr": ["en"],
     "whisper_cpp": ["en", "es", "fr", "de", "hi"],
-    "piper": ["en", "es", "fr", "de"],
-    "omni_voice": ["en", "hi", "ta", "te", "es", "fr", "de"],
+    "groq": ["en", "hi", "ta", "te", "es", "fr", "de", "ja", "ar"],
+    "sarvam": ["en", "hi", "ta", "te", "kn", "ml", "bn", "mr", "gu"],
+    "piper": ["en", "hi", "es", "fr", "de"],
+    "omni_voice": ["en", "hi", "ta", "te", "kn", "ml", "es", "fr", "de", "ja", "ar"],
 }
 
 

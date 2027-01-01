@@ -153,6 +153,33 @@ class OptionalExternalSTTProvider(STTProvider):
                 resp.raise_for_status()
                 channels = resp.json().get("results", {}).get("channels", [{}])
                 return str(channels[0].get("alternatives", [{}])[0].get("transcript", "")).strip()
+        if self.name == STTProviderName.GROQ:
+            headers = {"Authorization": f"Bearer {self.api_key}"}
+            files = {"file": ("audio.wav", audio_bytes, "audio/wav")}
+            data = {"model": "whisper-large-v3-turbo", "language": language.split("-")[0]}
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers=headers,
+                    files=files,
+                    data=data,
+                )
+                resp.raise_for_status()
+                return str(resp.json().get("text", "")).strip()
+        if self.name == STTProviderName.SARVAM:
+            cfg = get_settings().providers
+            headers = {"api-subscription-key": self.api_key}
+            files = {"file": ("audio.wav", audio_bytes, "audio/wav")}
+            data = {"model": cfg.sarvam_model, "language_code": language}
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    "https://api.sarvam.ai/speech-to-text",
+                    headers=headers,
+                    files=files,
+                    data=data,
+                )
+                resp.raise_for_status()
+                return str(resp.json().get("transcript", "")).strip()
         raise ProviderConfigurationError(f"Unsupported STT provider: {self.name}")
 
     async def health_check(self) -> ProviderHealth:
@@ -264,4 +291,10 @@ def build_stt_provider(name: str | None = None) -> STTProvider:
         return OptionalExternalSTTProvider(
             STTProviderName.DEEPGRAM, cfg.deepgram_enabled, cfg.deepgram_api_key
         )
+    if target == STTProviderName.SARVAM:
+        return OptionalExternalSTTProvider(
+            STTProviderName.SARVAM, cfg.sarvam_enabled, cfg.sarvam_api_key
+        )
+    if target == STTProviderName.GROQ:
+        return OptionalExternalSTTProvider(STTProviderName.GROQ, cfg.groq_enabled, cfg.groq_api_key)
     raise ProviderConfigurationError(f"Unsupported STT provider: {target}")

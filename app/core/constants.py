@@ -66,6 +66,8 @@ class STTProviderName(StrEnum):
     WHISPER_CPP = "whisper_cpp"
     OPENAI = "openai"
     DEEPGRAM = "deepgram"
+    SARVAM = "sarvam"
+    GROQ = "groq"
 
 
 class TTSProviderName(StrEnum):
@@ -75,6 +77,8 @@ class TTSProviderName(StrEnum):
     OMNI_VOICE = "omni_voice"
     ELEVENLABS = "elevenlabs"
     OPENAI = "openai"
+    SARVAM = "sarvam"
+    CARTESIA = "cartesia"
 
 
 class FeatureCode(StrEnum):
@@ -155,8 +159,17 @@ class EmbeddingProviderName(StrEnum):
 PAID_LLM_PROVIDERS: frozenset[str] = frozenset(
     {LLMProviderName.OPENAI, LLMProviderName.GEMINI, LLMProviderName.GROQ}
 )
-PAID_STT_PROVIDERS: frozenset[str] = frozenset({STTProviderName.OPENAI, STTProviderName.DEEPGRAM})
-PAID_TTS_PROVIDERS: frozenset[str] = frozenset({TTSProviderName.ELEVENLABS, TTSProviderName.OPENAI})
+PAID_STT_PROVIDERS: frozenset[str] = frozenset(
+    {STTProviderName.OPENAI, STTProviderName.DEEPGRAM, STTProviderName.SARVAM, STTProviderName.GROQ}
+)
+PAID_TTS_PROVIDERS: frozenset[str] = frozenset(
+    {
+        TTSProviderName.ELEVENLABS,
+        TTSProviderName.OPENAI,
+        TTSProviderName.SARVAM,
+        TTSProviderName.CARTESIA,
+    }
+)
 PAID_EMBEDDING_PROVIDERS: frozenset[str] = frozenset({EmbeddingProviderName.OPENAI})
 
 ALLOWED_DOCUMENT_EXTENSIONS: frozenset[str] = frozenset(

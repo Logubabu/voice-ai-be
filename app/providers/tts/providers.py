@@ -123,6 +123,56 @@ class OptionalExternalTTSProvider(TTSProvider):
                 )
                 resp.raise_for_status()
                 return resp.content
+        if self.name == TTSProviderName.SARVAM:
+            cfg = get_settings().providers
+            headers = {"api-subscription-key": self.api_key, "Content-Type": "application/json"}
+            target_voice = cfg.sarvam_tts_voice if voice_id == "default" else voice_id
+            sarvam_payload: dict[str, object] = {
+                "inputs": [text],
+                "target_language_code": "en-IN",
+                "speaker": target_voice,
+                "model": cfg.sarvam_tts_model,
+            }
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    "https://api.sarvam.ai/text-to-speech", headers=headers, json=sarvam_payload
+                )
+                resp.raise_for_status()
+                audios = resp.json().get("audios", [])
+                if not audios:
+                    raise RuntimeError("Sarvam TTS returned empty audio.")
+                import base64
+
+                return base64.b64decode(str(audios[0]))
+        if self.name == TTSProviderName.CARTESIA:
+            headers = {
+                "X-API-Key": self.api_key,
+                "Cartesia-Version": "2024-06-10",
+                "Content-Type": "application/json",
+            }
+            cartesia_payload: dict[str, object] = {
+                "model_id": "sonic-english",
+                "transcript": text,
+                "voice": {
+                    "mode": "id",
+                    "id": (
+                        voice_id
+                        if voice_id != "default"
+                        else "a0e99841-438c-4a64-b679-ae501e7d6091"
+                    ),
+                },
+                "output_format": {
+                    "container": "wav",
+                    "encoding": "pcm_s16le",
+                    "sample_rate": 16000,
+                },
+            }
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    "https://api.cartesia.ai/tts/bytes", headers=headers, json=cartesia_payload
+                )
+                resp.raise_for_status()
+                return resp.content
         raise ProviderConfigurationError(f"Unsupported TTS provider: {self.name}")
 
     async def health_check(self) -> ProviderHealth:
@@ -211,5 +261,13 @@ def build_tts_provider(name: str | None = None) -> TTSProvider:
     if target == TTSProviderName.OPENAI:
         return OptionalExternalTTSProvider(
             TTSProviderName.OPENAI, cfg.openai_enabled, cfg.openai_api_key
+        )
+    if target == TTSProviderName.SARVAM:
+        return OptionalExternalTTSProvider(
+            TTSProviderName.SARVAM, cfg.sarvam_enabled, cfg.sarvam_api_key
+        )
+    if target == TTSProviderName.CARTESIA:
+        return OptionalExternalTTSProvider(
+            TTSProviderName.CARTESIA, cfg.cartesia_enabled, cfg.cartesia_api_key
         )
     raise ProviderConfigurationError(f"Unsupported TTS provider: {target}")

@@ -27,9 +27,13 @@ async def collect_provider_health() -> list[dict[str, object]]:
         build_stt_provider(STTProviderName.TINY_ASR).health_check(),
         build_stt_provider(STTProviderName.WHISPER_CPP).health_check(),
         build_stt_provider(STTProviderName.DEEPGRAM).health_check(),
+        build_stt_provider(STTProviderName.SARVAM).health_check(),
+        build_stt_provider(STTProviderName.GROQ).health_check(),
         build_tts_provider(TTSProviderName.PIPER).health_check(),
         build_tts_provider(TTSProviderName.OMNI_VOICE).health_check(),
         build_tts_provider(TTSProviderName.ELEVENLABS).health_check(),
+        build_tts_provider(TTSProviderName.SARVAM).health_check(),
+        build_tts_provider(TTSProviderName.CARTESIA).health_check(),
         build_search_provider(SearchProviderName.SEARXNG).health_check(),
         build_embedding_provider().health_check(),
     ]

@@ -67,6 +67,38 @@ class ProviderSettings(BaseSettings):
     deepgram_enabled: bool = False
     deepgram_api_key: str = ""
 
+    sarvam_enabled: bool = False
+    sarvam_api_key: str = ""
+    sarvam_model: str = "saaras:v3"
+    sarvam_tts_model: str = "bulbul:v3"
+    sarvam_tts_voice: str = "shubh"
+
+    cartesia_enabled: bool = False
+    cartesia_api_key: str = ""
+
+    # Voice Transport, FreeSWITCH, WebRTC & Noise Cancellation (from voice_ai_poc)
+    freeswitch_enabled: bool = False
+    freeswitch_host: str = "localhost"
+    freeswitch_esl_port: int = 8021
+    freeswitch_esl_password: str = ""
+    freeswitch_audio_ws_url: str = "ws://localhost:8000/api/v1/voice/freeswitch/ws"
+
+    twilio_enabled: bool = False
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_phone_number: str = ""
+
+    ice_servers: str = "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+    turn_server_url: str = ""
+    turn_username: str = ""
+    turn_password: str = ""
+
+    noise_cancellation_enabled: bool = True
+    noise_cancellation_provider: str = "rnnoise"  # rnnoise | webrtc | passthrough
+    audio_input_sample_rate: int = 16000
+    audio_output_sample_rate: int = 16000
+    telephony_sample_rate: int = 8000
+
     openai_compatible_enabled: bool = False
     openai_compatible_base_url: str = ""
     openai_compatible_api_key: str = ""
@@ -89,6 +121,8 @@ class ProviderSettings(BaseSettings):
         self._validate_paid_flag("groq", self.groq_enabled, self.groq_api_key)
         self._validate_paid_flag("elevenlabs", self.elevenlabs_enabled, self.elevenlabs_api_key)
         self._validate_paid_flag("deepgram", self.deepgram_enabled, self.deepgram_api_key)
+        self._validate_paid_flag("sarvam", self.sarvam_enabled, self.sarvam_api_key)
+        self._validate_paid_flag("cartesia", self.cartesia_enabled, self.cartesia_api_key)
 
         if self.openai_compatible_enabled and (
             not self.openai_compatible_base_url or not self.openai_compatible_model
@@ -121,7 +155,11 @@ class ProviderSettings(BaseSettings):
                 "OPENAI_COMPATIBLE_ENABLED",
             ),
             STTProviderName.DEEPGRAM: (self.deepgram_enabled, "DEEPGRAM_ENABLED"),
+            STTProviderName.SARVAM: (self.sarvam_enabled, "SARVAM_ENABLED"),
+            STTProviderName.GROQ: (self.groq_enabled, "GROQ_ENABLED"),
             TTSProviderName.ELEVENLABS: (self.elevenlabs_enabled, "ELEVENLABS_ENABLED"),
+            TTSProviderName.SARVAM: (self.sarvam_enabled, "SARVAM_ENABLED"),
+            TTSProviderName.CARTESIA: (self.cartesia_enabled, "CARTESIA_ENABLED"),
         }
         for label, value in [
             ("LLM_PROVIDER", self.llm_provider),

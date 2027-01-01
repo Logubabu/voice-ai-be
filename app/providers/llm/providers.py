@@ -140,6 +140,15 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
+    def _resolve_model(self, model: str | None) -> str:
+        if (
+            not model
+            or model == "llama3.2:3b"
+            or (self.name == LLMProviderName.GROQ and ":" in model)
+        ):
+            return self.default_model
+        return model
+
     async def generate(
         self,
         messages: list[dict[str, str]],
@@ -149,7 +158,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         max_tokens: int = 512,
     ) -> LLMResult:
         headers = self._ensure_ready()
-        target_model = model or self.default_model
+        target_model = self._resolve_model(model)
         start = time.perf_counter()
         payload: dict[str, Any] = {
             "model": target_model,
@@ -186,7 +195,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         max_tokens: int = 512,
     ) -> AsyncIterator[str]:
         headers = self._ensure_ready()
-        target_model = model or self.default_model
+        target_model = self._resolve_model(model)
         payload: dict[str, Any] = {
             "model": target_model,
             "messages": messages,
@@ -268,7 +277,9 @@ class GeminiLLMProvider(LLMProvider):
         max_tokens: int = 512,
     ) -> LLMResult:
         self._ensure_ready()
-        target_model = model or self.default_model
+        target_model = (
+            self.default_model if (not model or model == "llama3.2:3b" or ":" in model) else model
+        )
         start = time.perf_counter()
         contents = [
             {

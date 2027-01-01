@@ -1,6 +1,7 @@
 """STT providers: faster-whisper (default OSS), whisper.cpp, optional OpenAI/Deepgram."""
 
 import importlib.util
+import io
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -283,16 +284,46 @@ class SherpaOnnxSTTProvider(STTProvider):
         self.model_dir = model_dir
 
     async def transcribe(self, audio_bytes: bytes, *, language: str = "en") -> str:
-        _ = (audio_bytes, language)
+        _ = language
         if importlib.util.find_spec("sherpa_onnx") is None:
             raise ProviderConfigurationError("sherpa-onnx package is not installed.")
-        if not self.model_dir or not Path(self.model_dir).exists():
+        model_path = Path(self.model_dir)
+        if not self.model_dir or not model_path.exists():
             raise ProviderConfigurationError(
                 "SHERPA_ONNX_MODEL_DIR must point to a valid sherpa-onnx model directory."
             )
-        raise ProviderConfigurationError(
-            "Sherpa-ONNX requires model files in SHERPA_ONNX_MODEL_DIR."
+        tokens = model_path / "tokens.txt"
+        encoder = next(model_path.glob("encoder-*.onnx"), None)
+        decoder = next(model_path.glob("decoder-*.onnx"), None)
+        joiner = next(model_path.glob("joiner-*.onnx"), None)
+        if not (tokens.exists() and encoder and decoder and joiner):
+            raise ProviderConfigurationError(
+                "Sherpa-ONNX requires tokens.txt, encoder-*.onnx, decoder-*.onnx, joiner-*.onnx."
+            )
+        import wave
+
+        import numpy as np
+        import sherpa_onnx  # type: ignore[import-not-found]
+
+        recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+            tokens=str(tokens),
+            encoder=str(encoder),
+            decoder=str(decoder),
+            joiner=str(joiner),
+            num_threads=2,
+            sample_rate=16000,
+            feature_dim=80,
         )
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            sr = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        stream = recognizer.create_stream()
+        stream.accept_waveform(sr, samples)
+        stream.input_finished()
+        while recognizer.is_ready(stream):
+            recognizer.decode_stream(stream)
+        return str(recognizer.get_result(stream)).strip()
 
     async def health_check(self) -> ProviderHealth:
         installed = importlib.util.find_spec("sherpa_onnx") is not None
@@ -335,17 +366,14 @@ class VoskSTTProvider(STTProvider):
 
         from vosk import KaldiRecognizer, Model  # type: ignore[import-not-found]
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
-            with wave.open(tmp.name, "rb") as wf:
-                rec = KaldiRecognizer(Model(self.model_path), wf.getframerate())
-                while True:
-                    data = wf.readframes(4000)
-                    if not data:
-                        break
-                    rec.AcceptWaveform(data)
-                return str(json.loads(rec.FinalResult()).get("text", "")).strip()
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            rec = KaldiRecognizer(Model(self.model_path), wf.getframerate())
+            while True:
+                data = wf.readframes(4000)
+                if not data:
+                    break
+                rec.AcceptWaveform(data)
+            return str(json.loads(rec.FinalResult()).get("text", "")).strip()
 
     async def health_check(self) -> ProviderHealth:
         installed = importlib.util.find_spec("vosk") is not None

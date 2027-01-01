@@ -8,11 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_auth_context
 from app.core.config import get_settings
-from app.core.constants import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME
+from app.core.constants import (
+    ACCESS_COOKIE_NAME,
+    ALL_FEATURE_CODES,
+    REFRESH_COOKIE_NAME,
+    EntitlementStatus,
+)
 from app.core.errors import NotFoundError, UnauthorizedError
-from app.core.security import generate_opaque_token, hash_password, hash_token
+from app.core.security import generate_api_key, generate_opaque_token, hash_password, hash_token
 from app.database.session import get_db
+from app.models.entitlements import FeaturePermission
 from app.models.identity import User, UserSession
+from app.models.platform import ApiKey, Subscription
 from app.schemas.auth import (
     ForgotPasswordRequest,
     LoginRequest,
@@ -98,6 +105,75 @@ async def login(
         user=UserResponse.model_validate(user),
         organization=OrganizationResponse.model_validate(org),
     )
+
+
+@router.post("/voice-login")
+async def voice_login(
+    payload: LoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Verify user credentials and issue a self-describing API key for Voice AI FE."""
+    user, org, _access, _refresh = await login_user(
+        db,
+        email=payload.email,
+        password=payload.password,
+        user_agent=request.headers.get("user-agent"),
+        ip_address=request.client.host if request.client else None,
+    )
+    perms = (
+        (
+            await db.execute(
+                select(FeaturePermission).where(
+                    FeaturePermission.organization_id == org.id,
+                    FeaturePermission.user_id == user.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    disabled = {p.feature_code for p in perms if not p.is_enabled}
+    scopes = [code for code in ALL_FEATURE_CODES if code not in disabled]
+
+    sub = (
+        await db.execute(select(Subscription).where(Subscription.organization_id == org.id))
+    ).scalar_one_or_none()
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(days=30)
+
+    claims = {
+        "user_id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "organization_id": org.id,
+        "organization_name": org.name,
+        "plan_code": sub.plan_code if sub else "free",
+        "scopes": scopes,
+        "issued_at": now.isoformat(),
+        "expires_at": expires_at.isoformat(),
+    }
+    plaintext, prefix, key_hash = generate_api_key(claims=claims)
+    key = ApiKey(
+        organization_id=org.id,
+        created_by_user_id=user.id,
+        assigned_user_id=user.id,
+        subscription_id=sub.id if sub else None,
+        name=f"Voice FE Session ({user.email})",
+        key_prefix=prefix,
+        key_hash=key_hash,
+        scopes=scopes,
+        status=EntitlementStatus.ACTIVE,
+        rate_limit_per_minute=120,
+        expires_at=expires_at,
+    )
+    db.add(key)
+    await db.commit()
+    return {
+        "api_key": plaintext,
+        "expires_at": expires_at.isoformat(),
+    }
 
 
 @router.post("/refresh", response_model=TokenResponse)

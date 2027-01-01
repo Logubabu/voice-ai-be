@@ -272,3 +272,15 @@ async def test_telecalling_voice_bridge_crm_and_uptime_ssrf(client: AsyncClient)
     names = {p["name"] for p in health["providers"]}
     assert "tiny_asr" in names
     assert "omni_voice" in names
+
+    # Voice FE credential login -> self-describing API key -> X-API-Key access
+    client.cookies.clear()
+    vlogin = await client.post(
+        "/api/v1/auth/voice-login",
+        json={"email": "ops-admin@example.com", "password": "StrongPassword!123"},
+    )
+    assert vlogin.status_code == 200, vlogin.text
+    vkey = vlogin.json()["api_key"]
+    assert "." in vkey
+    agents_resp = await client.get("/api/v1/agents/", headers={"X-API-Key": vkey})
+    assert agents_resp.status_code == 200

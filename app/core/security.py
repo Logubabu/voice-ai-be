@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -103,9 +104,15 @@ def verify_hash_constant_time(candidate: str, expected_hash: str) -> bool:
     return hmac.compare_digest(hash_token(candidate), expected_hash)
 
 
-def generate_api_key() -> tuple[str, str, str]:
-    """Generate a prefixed API key returning (plaintext, key_prefix, sha256_hash)."""
-    raw = f"{API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
+def generate_api_key(claims: dict[str, Any] | None = None) -> tuple[str, str, str]:
+    """Generate a prefixed API key (optionally with base64url-encoded non-secret claims)."""
+    random_part = f"{API_KEY_PREFIX}{secrets.token_urlsafe(24)}"
+    if claims:
+        payload_bytes = json.dumps(claims, separators=(",", ":"), default=str).encode("utf-8")
+        encoded = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+        raw = f"{random_part}.{encoded}"
+    else:
+        raw = random_part
     return raw, raw[:API_KEY_DISPLAY_LEN], hash_token(raw)
 
 

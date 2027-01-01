@@ -34,6 +34,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.session import dispose_db, init_db
 from app.middleware.security import RateLimitMiddleware, SecurityHeadersMiddleware
+from app.voice.webrtc_pipeline import apply_aioice_patches
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Validate provider configuration, initialize DB schema in dev/sqlite, clean up on exit."""
     settings = get_settings()
     configure_logging(settings.log_level)
+    apply_aioice_patches()
     settings.providers.validate_startup()
     if settings.database_url.startswith("sqlite"):
         await init_db()

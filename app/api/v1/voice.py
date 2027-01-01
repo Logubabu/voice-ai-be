@@ -5,6 +5,7 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -24,6 +25,7 @@ from app.models.conversation import Conversation, ConversationMessage
 from app.models.platform import ApiKey
 from app.schemas.platform import ConversationCreateRequest, ConversationResponse
 from app.voice.pipeline import VoicePipelineRunner, voice_sessions
+from app.voice.webrtc_pipeline import webrtc_manager
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 logger = logging.getLogger(__name__)
@@ -103,6 +105,7 @@ async def end_voice_session(
     if convo.status == ConversationStatus.ACTIVE:
         convo.status = ConversationStatus.COMPLETED
     await db.commit()
+    await webrtc_manager.stop_session(session_id)
     return ConversationResponse.model_validate(convo)
 
 
@@ -124,6 +127,89 @@ async def interrupt_voice_session(
     if convo is None:
         raise NotFoundError("Conversation session")
     return {"interrupted": voice_sessions.interrupt(session_id)}
+
+
+class WebRTCCandidateItem(BaseModel):
+    candidate: str | None = None
+    sdp_mid: str | None = None
+    sdp_mline_index: int | None = None
+
+
+class WebRTCOfferRequest(BaseModel):
+    sdp: str
+    type: str = "offer"
+    pc_id: str | None = None
+    session_id: str
+    language: str | None = None
+    voice_id: str | None = None
+
+
+class WebRTCPatchRequest(BaseModel):
+    pc_id: str
+    candidates: list[WebRTCCandidateItem]
+
+
+@router.get("/webrtc/ice-servers")
+async def get_webrtc_ice_servers() -> dict[str, object]:
+    """Return ICE servers (STUN/TURN) for browser WebRTC negotiation."""
+    return {"ice_servers": webrtc_manager.get_ice_servers_payload()}
+
+
+@router.post("/webrtc/offer")
+async def webrtc_offer(
+    req: WebRTCOfferRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict[str, object]:
+    """Negotiate WebRTC SDP offer/answer and attach Pipecat real-time pipeline."""
+    call_db = get_session_factory()()
+    convo = (
+        await call_db.execute(
+            select(Conversation).where(
+                Conversation.id == req.session_id,
+                Conversation.organization_id == ctx.organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if convo is None or not convo.agent_id:
+        await call_db.close()
+        raise NotFoundError("Conversation session")
+
+    agent = (
+        await call_db.execute(
+            select(Agent)
+            .options(selectinload(Agent.configuration))
+            .where(Agent.id == convo.agent_id, Agent.organization_id == ctx.organization.id)
+        )
+    ).scalar_one_or_none()
+    if agent is None:
+        await call_db.close()
+        raise NotFoundError("Agent")
+
+    agent_cfg = agent.configuration or AgentConfiguration(agent_id=agent.id)
+    if req.language:
+        agent.language = req.language
+    if req.voice_id and req.voice_id != "default":
+        agent_cfg.voice_id = req.voice_id
+
+    runner = VoicePipelineRunner(call_db, agent, agent_cfg, convo)
+    return await webrtc_manager.handle_offer(
+        sdp=req.sdp,
+        sdp_type=req.type,
+        pc_id=req.pc_id,
+        session_id=req.session_id,
+        runner=runner,
+        db_session=call_db,
+    )
+
+
+@router.patch("/webrtc/patch")
+async def webrtc_patch(req: WebRTCPatchRequest) -> dict[str, str]:
+    """Handle trickle ICE candidates from the browser."""
+    await webrtc_manager.handle_patch(
+        pc_id=req.pc_id,
+        candidates=[c.model_dump() for c in req.candidates],
+    )
+    return {"status": "ok"}
 
 
 async def _resolve_ws_api_key_org(db: AsyncSession, raw_key: str) -> str | None:

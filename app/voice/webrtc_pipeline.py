@@ -8,21 +8,21 @@ import io
 import logging
 import time
 import wave
+from collections import deque
 from typing import Any
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InputTransportMessageFrame,
     StartFrame,
     TTSAudioRawFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
-    UserStartedSpeakingFrame,
-    UserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -90,12 +90,16 @@ class VoiceSessionProcessor(FrameProcessor):
         runner: VoicePipelineRunner,
         connection: SmallWebRTCConnection,
         session_id: str,
+        vad: SileroVADAnalyzer,
     ) -> None:
         super().__init__()
         self.runner = runner
         self.connection = connection
         self.session_id = session_id
+        self._vad = vad
+        self._vad_sample_rate_set = False
         self._recording = False
+        self._preroll: deque[bytes] = deque(maxlen=10)
         self._pcm_buffer = bytearray()
         self._sample_rate = 16000
         self._num_channels = 1
@@ -221,43 +225,69 @@ class VoiceSessionProcessor(FrameProcessor):
             self._send_dc({"type": "error", "message": str(exc)})
             self._send_dc({"type": "state", "state": "listening"})
 
+    async def _handle_barge_in(self) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        self._send_dc({"type": "interruption"})
+        self._send_dc({"type": "state", "state": "listening"})
+        await self.push_frame(TTSStoppedFrame(), FrameDirection.DOWNSTREAM)
+
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
 
         if isinstance(frame, StartFrame):
             asyncio.create_task(self._send_initial_greeting())
 
-        elif isinstance(frame, UserStartedSpeakingFrame):
-            if self._cancel_event is not None:
-                self._cancel_event.set()
-            self._recording = True
-            self._pcm_buffer.clear()
-            self._send_dc({"type": "interruption"})
-            self._send_dc({"type": "state", "state": "listening"})
-            await self.push_frame(TTSStoppedFrame(), FrameDirection.DOWNSTREAM)
+        elif isinstance(frame, InputTransportMessageFrame):
+            msg = frame.message if isinstance(frame.message, dict) else {}
+            if msg.get("type") in {"barge_in", "interrupt"}:
+                await self._handle_barge_in()
 
         elif isinstance(frame, InputAudioRawFrame):
-            if self._recording and frame.audio:
-                self._sample_rate = frame.sample_rate or 16000
+            if frame.audio:
+                sr = frame.sample_rate or 16000
+                self._sample_rate = sr
                 self._num_channels = frame.num_channels or 1
-                self._pcm_buffer.extend(frame.audio)
+                if not self._vad_sample_rate_set:
+                    self._vad.set_sample_rate(sr)
+                    self._vad_sample_rate_set = True
 
-        elif isinstance(frame, UserStoppedSpeakingFrame):
-            self._recording = False
-            if len(self._pcm_buffer) > 3200:  # > ~100ms of audio
-                wav_bytes = _pcm_to_wav_bytes(
-                    bytes(self._pcm_buffer),
-                    self._sample_rate,
-                    self._num_channels,
-                )
-                self._pcm_buffer.clear()
-                self._send_dc({"type": "state", "state": "processing"})
-                if self._cancel_event is not None:
-                    self._cancel_event.set()
-                self._cancel_event = asyncio.Event()
-                self._turn_task = asyncio.create_task(self._run_turn(wav_bytes, self._cancel_event))
-            else:
-                self._pcm_buffer.clear()
+                vad_state = await self._vad.analyze_audio(frame.audio)
+                if vad_state in (VADState.STARTING, VADState.SPEAKING):
+                    if not self._recording:
+                        self._recording = True
+                        self._pcm_buffer.clear()
+                        for pre in self._preroll:
+                            self._pcm_buffer.extend(pre)
+                        self._preroll.clear()
+                        logger.info("[WEBRTC-VAD] Speech started (session=%s)", self.session_id)
+                        await self._handle_barge_in()
+                    self._pcm_buffer.extend(frame.audio)
+                else:
+                    if self._recording:
+                        self._recording = False
+                        captured = bytes(self._pcm_buffer)
+                        self._pcm_buffer.clear()
+                        logger.info(
+                            "[WEBRTC-VAD] Speech stopped (session=%s, bytes=%d)",
+                            self.session_id,
+                            len(captured),
+                        )
+                        if len(captured) > 3200:
+                            wav_bytes = _pcm_to_wav_bytes(
+                                captured,
+                                self._sample_rate,
+                                self._num_channels,
+                            )
+                            self._send_dc({"type": "state", "state": "processing"})
+                            if self._cancel_event is not None:
+                                self._cancel_event.set()
+                            self._cancel_event = asyncio.Event()
+                            self._turn_task = asyncio.create_task(
+                                self._run_turn(wav_bytes, self._cancel_event)
+                            )
+                    else:
+                        self._preroll.append(frame.audio)
 
         elif isinstance(frame, (EndFrame, CancelFrame)) and self._cancel_event is not None:
             self._cancel_event.set()
@@ -301,10 +331,10 @@ class WebRTCManager:
 
             vad = SileroVADAnalyzer(
                 params=VADParams(
-                    confidence=0.6,
-                    start_secs=0.25,
-                    stop_secs=0.45,
-                    min_volume=0.03,
+                    confidence=0.5,
+                    start_secs=0.2,
+                    stop_secs=0.5,
+                    min_volume=0.02,
                 )
             )
             transport = SmallWebRTCTransport(
@@ -312,13 +342,14 @@ class WebRTCManager:
                 params=TransportParams(
                     audio_in_enabled=True,
                     audio_out_enabled=True,
-                    vad_analyzer=vad,
+                    audio_in_passthrough=True,
                 ),
             )
             processor = VoiceSessionProcessor(
                 runner=runner,
                 connection=connection,
                 session_id=session_id,
+                vad=vad,
             )
             pipeline = Pipeline([transport.input(), processor, transport.output()])
             task = PipelineTask(

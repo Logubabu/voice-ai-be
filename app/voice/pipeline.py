@@ -181,9 +181,9 @@ class VoicePipelineRunner:
 
         full_text = "".join(chunks).strip()
 
-        # Optional real TTS synthesis when voice output is requested and not interrupted
+        # Synthesize TTS audio whenever response text is produced and not interrupted
         tts_available = False
-        if full_text and not interrupted and audio_bytes is not None:
+        if full_text and not interrupted:
             tts = build_tts_provider(self.config.tts_provider)
             try:
                 tts_start = time.perf_counter()

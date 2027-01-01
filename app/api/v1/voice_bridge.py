@@ -42,6 +42,16 @@ class BusinessProfileCreateRequest(BaseModel):
     tool_permissions: list[str] = Field(default_factory=list)
 
 
+class BusinessProfileUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    agent_id: str | None = None
+    agent_identity: str | None = None
+    welcome_message: str | None = None
+    system_prompt: str | None = None
+    supported_languages: list[str] | None = None
+    is_active: bool | None = None
+
+
 class BusinessProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -116,6 +126,36 @@ async def create_business_profile(
         )
     profile = BusinessProfile(organization_id=ctx.organization.id, **payload.model_dump())
     db.add(profile)
+    await db.commit()
+    await db.refresh(profile)
+    return BusinessProfileResponse.model_validate(profile)
+
+
+@router.patch("/profiles/{profile_id}", response_model=BusinessProfileResponse)
+async def update_business_profile(
+    profile_id: str,
+    payload: BusinessProfileUpdateRequest,
+    ctx: AuthContext = Depends(require_feature(FeatureCode.VOICE_BRIDGE)),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessProfileResponse:
+    profile = (
+        await db.execute(
+            select(BusinessProfile).where(
+                BusinessProfile.id == profile_id,
+                BusinessProfile.organization_id == ctx.organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        raise NotFoundError("Business profile")
+    if payload.supported_languages is not None:
+        caps = await get_supported_capabilities(ctx)
+        supported = set(caps["supported_languages"])
+        unsupported = [lang for lang in payload.supported_languages if lang not in supported]
+        if unsupported:
+            raise ValidationError(f"Languages {unsupported} are not supported by active providers.")
+    for field, val in payload.model_dump(exclude_none=True).items():
+        setattr(profile, field, val)
     await db.commit()
     await db.refresh(profile)
     return BusinessProfileResponse.model_validate(profile)

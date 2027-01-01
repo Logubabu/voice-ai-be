@@ -30,6 +30,15 @@ class CrmContactCreateRequest(BaseModel):
     metadata_json: dict[str, Any] = Field(default_factory=dict)
 
 
+class CrmContactUpdateRequest(BaseModel):
+    crm_provider: str | None = None
+    full_name: str | None = Field(default=None, min_length=1, max_length=150)
+    email: str | None = None
+    phone: str | None = None
+    company: str | None = None
+    lead_status: str | None = None
+
+
 class CrmContactResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -72,6 +81,29 @@ async def create_crm_contact(
 ) -> CrmContactResponse:
     contact = CrmContact(organization_id=ctx.organization.id, **payload.model_dump())
     db.add(contact)
+    await db.commit()
+    await db.refresh(contact)
+    return CrmContactResponse.model_validate(contact)
+
+
+@router.patch("/contacts/{contact_id}", response_model=CrmContactResponse)
+async def update_crm_contact(
+    contact_id: str,
+    payload: CrmContactUpdateRequest,
+    ctx: AuthContext = Depends(require_feature(FeatureCode.CRM)),
+    db: AsyncSession = Depends(get_db),
+) -> CrmContactResponse:
+    contact = (
+        await db.execute(
+            select(CrmContact).where(
+                CrmContact.id == contact_id, CrmContact.organization_id == ctx.organization.id
+            )
+        )
+    ).scalar_one_or_none()
+    if contact is None:
+        raise NotFoundError("CRM contact")
+    for field, val in payload.model_dump(exclude_none=True).items():
+        setattr(contact, field, val)
     await db.commit()
     await db.refresh(contact)
     return CrmContactResponse.model_validate(contact)

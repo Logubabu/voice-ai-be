@@ -31,6 +31,20 @@ class CampaignCreateRequest(BaseModel):
     allowed_destinations: list[str] = Field(default_factory=list)
 
 
+class CampaignUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    status: str | None = None
+    consent_required: bool | None = None
+    allowed_destinations: list[str] | None = None
+
+
+class ContactUpdateRequest(BaseModel):
+    phone_number: str | None = Field(default=None, min_length=5, max_length=32)
+    full_name: str | None = None
+    email: str | None = None
+    opt_out: bool | None = None
+
+
 class CampaignResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -145,7 +159,31 @@ async def create_campaign(
     return CampaignResponse.model_validate(campaign)
 
 
-@router.post("/campaigns/{campaign_id}/status")
+@router.patch("/campaigns/{campaign_id}", response_model=CampaignResponse)
+async def update_campaign(
+    campaign_id: str,
+    payload: CampaignUpdateRequest,
+    ctx: AuthContext = Depends(require_feature(FeatureCode.TELECALLING_OUTGOING)),
+    db: AsyncSession = Depends(get_db),
+) -> CampaignResponse:
+    campaign = (
+        await db.execute(
+            select(CallCampaign).where(
+                CallCampaign.id == campaign_id,
+                CallCampaign.organization_id == ctx.organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if campaign is None:
+        raise NotFoundError("Call campaign")
+    for field, val in payload.model_dump(exclude_none=True).items():
+        setattr(campaign, field, val)
+    await db.commit()
+    await db.refresh(campaign)
+    return CampaignResponse.model_validate(campaign)
+
+
+@router.post("/campaigns/{campaign_id}/status", response_model=CampaignResponse)
 async def set_campaign_status(
     campaign_id: str,
     status: str = Query(..., pattern="^(running|paused|completed)$"),
@@ -193,6 +231,29 @@ async def create_contact(
 ) -> ContactResponse:
     contact = CallContact(organization_id=ctx.organization.id, **payload.model_dump())
     db.add(contact)
+    await db.commit()
+    await db.refresh(contact)
+    return ContactResponse.model_validate(contact)
+
+
+@router.patch("/contacts/{contact_id}", response_model=ContactResponse)
+async def update_contact(
+    contact_id: str,
+    payload: ContactUpdateRequest,
+    ctx: AuthContext = Depends(require_feature(FeatureCode.TELECALLING)),
+    db: AsyncSession = Depends(get_db),
+) -> ContactResponse:
+    contact = (
+        await db.execute(
+            select(CallContact).where(
+                CallContact.id == contact_id, CallContact.organization_id == ctx.organization.id
+            )
+        )
+    ).scalar_one_or_none()
+    if contact is None:
+        raise NotFoundError("Call contact")
+    for field, val in payload.model_dump(exclude_none=True).items():
+        setattr(contact, field, val)
     await db.commit()
     await db.refresh(contact)
     return ContactResponse.model_validate(contact)

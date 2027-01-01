@@ -45,6 +45,15 @@ class MonitoredServiceCreateRequest(BaseModel):
     request_body: str | None = None
 
 
+class MonitoredServiceUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    target_url: str | None = Field(default=None, min_length=8, max_length=500)
+    http_method: str | None = Field(default=None, pattern="^(GET|POST|PUT|PATCH|DELETE)$")
+    expected_status: int | None = Field(default=None, ge=100, le=599)
+    interval_seconds: int | None = Field(default=None, ge=15, le=3600)
+    is_active: bool | None = None
+
+
 class MonitoredServiceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -177,6 +186,32 @@ async def create_monitored_service(
         request_body=payload.request_body,
     )
     db.add(svc)
+    await db.commit()
+    await db.refresh(svc)
+    return MonitoredServiceResponse.model_validate(svc)
+
+
+@router.patch("/services/{service_id}", response_model=MonitoredServiceResponse)
+async def update_monitored_service(
+    service_id: str,
+    payload: MonitoredServiceUpdateRequest,
+    ctx: AuthContext = Depends(require_feature(FeatureCode.UPTIME_WEBSITE)),
+    db: AsyncSession = Depends(get_db),
+) -> MonitoredServiceResponse:
+    svc = (
+        await db.execute(
+            select(MonitoredService).where(
+                MonitoredService.id == service_id,
+                MonitoredService.organization_id == ctx.organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if svc is None:
+        raise NotFoundError("Monitored service")
+    if payload.target_url is not None:
+        validate_monitor_url_ssrf(payload.target_url)
+    for field, val in payload.model_dump(exclude_none=True).items():
+        setattr(svc, field, val)
     await db.commit()
     await db.refresh(svc)
     return MonitoredServiceResponse.model_validate(svc)

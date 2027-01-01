@@ -184,25 +184,35 @@ class VoicePipelineRunner:
         # Synthesize TTS audio whenever response text is produced and not interrupted
         tts_available = False
         if full_text and not interrupted:
-            tts = build_tts_provider(self.config.tts_provider)
-            try:
-                tts_start = time.perf_counter()
-                audio_out = await tts.synthesize(
-                    full_text, voice_id=self.config.voice_id, speed=self.config.speech_speed
-                )
-                recorder.record_tts_first_audio((time.perf_counter() - tts_start) * 1000)
-                tts_available = True
-                import base64
+            tts_candidates = (
+                [self.config.tts_provider, "piper"]
+                if self.config.tts_provider != "piper"
+                else ["piper"]
+            )
+            last_err: Exception | None = None
+            for tts_name in tts_candidates:
+                try:
+                    tts = build_tts_provider(tts_name)
+                    tts_start = time.perf_counter()
+                    audio_out = await tts.synthesize(
+                        full_text, voice_id=self.config.voice_id, speed=self.config.speech_speed
+                    )
+                    recorder.record_tts_first_audio((time.perf_counter() - tts_start) * 1000)
+                    tts_available = True
+                    import base64
 
-                await emit(
-                    {
-                        "type": "audio",
-                        "format": "wav",
-                        "data_base64": base64.b64encode(audio_out).decode("ascii"),
-                    }
-                )
-            except Exception as exc:
-                await emit({"type": "warning", "message": f"TTS unavailable: {exc}"})
+                    await emit(
+                        {
+                            "type": "audio",
+                            "format": "wav",
+                            "data_base64": base64.b64encode(audio_out).decode("ascii"),
+                        }
+                    )
+                    break
+                except Exception as exc:
+                    last_err = exc
+            if not tts_available and last_err is not None:
+                await emit({"type": "warning", "message": f"TTS unavailable: {last_err}"})
 
         latency = recorder.finish_turn()
         self.history.append({"role": "user", "content": transcript})

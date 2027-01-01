@@ -1,6 +1,7 @@
 """Real-time Voice AI session lifecycle, WebSocket streaming, barge-in, and WebRTC signaling."""
 
 import base64
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
@@ -25,6 +26,7 @@ from app.schemas.platform import ConversationCreateRequest, ConversationResponse
 from app.voice.pipeline import VoicePipelineRunner, voice_sessions
 
 router = APIRouter(prefix="/voice", tags=["voice"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/sessions", response_model=ConversationResponse, status_code=201)
@@ -228,6 +230,27 @@ async def voice_websocket(websocket: WebSocket, session_id: str) -> None:
                 },
             }
         )
+        if config.welcome_message:
+            from app.providers.tts.providers import build_tts_provider
+
+            for tts_name in (config.tts_provider, "piper"):
+                try:
+                    tts_svc = build_tts_provider(tts_name)
+                    audio_bytes = await tts_svc.synthesize(
+                        config.welcome_message,
+                        voice_id=config.voice_id,
+                        speed=config.speech_speed,
+                    )
+                    await websocket.send_json(
+                        {
+                            "type": "audio",
+                            "format": "wav",
+                            "data_base64": base64.b64encode(audio_bytes).decode("ascii"),
+                        }
+                    )
+                    break
+                except Exception as exc:
+                    logger.debug("Welcome TTS failed with %s: %s", tts_name, exc)
 
         async def emit(event: dict[str, object]) -> None:
             await websocket.send_json(event)

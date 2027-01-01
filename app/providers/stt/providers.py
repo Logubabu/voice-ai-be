@@ -37,11 +37,9 @@ class FasterWhisperSTTProvider(STTProvider):
                 "faster-whisper is not installed. Install optional voice dependencies."
             )
         model = self._load_model()
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
+        with io.BytesIO(audio_bytes) as audio_stream:
             segments, _info = model.transcribe(  # type: ignore[attr-defined]
-                tmp.name, language=language.split("-")[0]
+                audio_stream, language=language.split("-")[0]
             )
             return " ".join(seg.text.strip() for seg in segments).strip()
 
@@ -226,11 +224,9 @@ class TinyASRSTTProvider(STTProvider):
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
             self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
+        with io.BytesIO(audio_bytes) as audio_stream:
             segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
-                tmp.name, language=language.split("-")[0], beam_size=1
+                audio_stream, language=language.split("-")[0], beam_size=1
             )
             return " ".join(seg.text.strip() for seg in segments).strip()
 

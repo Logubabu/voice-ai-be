@@ -3,15 +3,40 @@
 import importlib.util
 import io
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from app.core.config import get_settings
 from app.core.constants import STTProviderName
 from app.core.provider_config import ProviderConfigurationError
 from app.providers.base import ProviderHealth, STTProvider
+
+
+def _decode_audio_for_whisper(audio_bytes: bytes) -> Any:
+    """Decode WAV bytes directly to 16kHz mono float32 ndarray to avoid PyAV metadata_errors."""
+    if audio_bytes[:4] == b"RIFF":
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            pcm = wf.readframes(wf.getnframes())
+        if sw == 2 and pcm:
+            arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+            if ch > 1:
+                arr = arr.reshape(-1, ch).mean(axis=1)
+            if sr != 16000 and len(arr) > 1:
+                target_len = max(1, int(len(arr) * 16000 / sr))
+                arr = np.interp(
+                    np.linspace(0, len(arr) - 1, target_len),
+                    np.arange(len(arr)),
+                    arr,
+                ).astype(np.float32)
+            return arr
+    return io.BytesIO(audio_bytes)
 
 
 class FasterWhisperSTTProvider(STTProvider):
@@ -37,11 +62,11 @@ class FasterWhisperSTTProvider(STTProvider):
                 "faster-whisper is not installed. Install optional voice dependencies."
             )
         model = self._load_model()
-        with io.BytesIO(audio_bytes) as audio_stream:
-            segments, _info = model.transcribe(  # type: ignore[attr-defined]
-                audio_stream, language=language.split("-")[0]
-            )
-            return " ".join(seg.text.strip() for seg in segments).strip()
+        audio_input = _decode_audio_for_whisper(audio_bytes)
+        segments, _info = model.transcribe(  # type: ignore[attr-defined]
+            audio_input, language=language.split("-")[0]
+        )
+        return " ".join(seg.text.strip() for seg in segments).strip()
 
     async def health_check(self) -> ProviderHealth:
         installed = importlib.util.find_spec("faster_whisper") is not None
@@ -224,11 +249,11 @@ class TinyASRSTTProvider(STTProvider):
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
             self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
-        with io.BytesIO(audio_bytes) as audio_stream:
-            segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
-                audio_stream, language=language.split("-")[0], beam_size=1
-            )
-            return " ".join(seg.text.strip() for seg in segments).strip()
+        audio_input = _decode_audio_for_whisper(audio_bytes)
+        segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
+            audio_input, language=language.split("-")[0], beam_size=1
+        )
+        return " ".join(seg.text.strip() for seg in segments).strip()
 
     async def health_check(self) -> ProviderHealth:
         if self.server_url:

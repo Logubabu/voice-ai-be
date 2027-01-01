@@ -6,10 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import AuthContext, get_auth_context
+from app.core.constants import UserRole
 from app.core.errors import NotFoundError
 from app.database.session import get_db
 from app.models.agent import Agent, AgentConfiguration
 from app.models.conversation import Conversation
+from app.models.entitlements import EntitlementAssignment
 from app.schemas.agent import AgentCreateRequest, AgentResponse, AgentUpdateRequest
 from app.services.audit_service import record_audit_event
 
@@ -38,9 +40,26 @@ async def list_agents(
         select(Agent)
         .options(selectinload(Agent.configuration))
         .where(Agent.organization_id == ctx.organization.id)
-        .order_by(Agent.created_at.desc())
     )
-    rows = (await db.execute(stmt)).scalars().all()
+    if ctx.user_id and ctx.role not in {UserRole.SUPER_ADMIN, UserRole.ADMIN}:
+        assigned_ids = (
+            (
+                await db.execute(
+                    select(EntitlementAssignment.agent_id).where(
+                        EntitlementAssignment.organization_id == ctx.organization.id,
+                        EntitlementAssignment.user_id == ctx.user_id,
+                        EntitlementAssignment.feature_code == "voice_agent",
+                        EntitlementAssignment.status == "active",
+                        EntitlementAssignment.agent_id.is_not(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if assigned_ids:
+            stmt = stmt.where(Agent.id.in_([str(a) for a in assigned_ids if a]))
+    rows = (await db.execute(stmt.order_by(Agent.created_at.desc()))).scalars().all()
     return [AgentResponse.model_validate(r) for r in rows]
 
 

@@ -1,7 +1,8 @@
 """User profile and admin user-management endpoints."""
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_auth_context, require_roles
@@ -9,6 +10,7 @@ from app.core.constants import UserRole
 from app.core.errors import AppError, ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
 from app.database.session import get_db
+from app.models.entitlements import EntitlementAssignment
 from app.models.identity import Organization, OrganizationMember, User, UserSession
 from app.schemas.auth import (
     AdminUserCreateRequest,
@@ -234,3 +236,73 @@ async def set_user_role(
     )
     await db.commit()
     return UserResponse.model_validate(user)
+
+
+class UserAgentsUpdateRequest(BaseModel):
+    agent_ids: list[str]
+
+
+@router.get("/{user_id}/agents")
+async def get_user_agents(
+    user_id: str,
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, list[str]]:
+    """Return voice agent IDs assigned to a user."""
+    await _load_target_membership(db, ctx, user_id)
+    rows = (
+        (
+            await db.execute(
+                select(EntitlementAssignment.agent_id).where(
+                    EntitlementAssignment.organization_id == ctx.organization.id,
+                    EntitlementAssignment.user_id == user_id,
+                    EntitlementAssignment.feature_code == "voice_agent",
+                    EntitlementAssignment.status == "active",
+                    EntitlementAssignment.agent_id.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"agent_ids": [str(a) for a in rows if a]}
+
+
+@router.put("/{user_id}/agents")
+async def set_user_agents(
+    user_id: str,
+    payload: UserAgentsUpdateRequest,
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, list[str]]:
+    """Assign specific voice agents to a user."""
+    await _load_target_membership(db, ctx, user_id)
+    await db.execute(
+        delete(EntitlementAssignment).where(
+            EntitlementAssignment.organization_id == ctx.organization.id,
+            EntitlementAssignment.user_id == user_id,
+            EntitlementAssignment.feature_code == "voice_agent",
+        )
+    )
+    unique_ids = list(dict.fromkeys(payload.agent_ids))
+    for aid in unique_ids:
+        db.add(
+            EntitlementAssignment(
+                organization_id=ctx.organization.id,
+                user_id=user_id,
+                agent_id=aid,
+                feature_code="voice_agent",
+                status="active",
+            )
+        )
+    await record_audit_event(
+        db,
+        action="user.agents_assign",
+        resource_type="user",
+        organization_id=ctx.organization.id,
+        user_id=ctx.user_id,
+        resource_id=user_id,
+        details={"agent_ids": unique_ids},
+    )
+    await db.commit()
+    return {"agent_ids": unique_ids}

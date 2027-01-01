@@ -1,0 +1,57 @@
+name: Mithra AI Backend CI/CD
+
+on:
+  push:
+    branches: [main, staging, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run Ruff
+        run: ruff check app tests
+      - name: Run Black check
+        run: black --check app tests
+      - name: Run MyPy
+        run: mypy app
+      - name: Run Pytest
+        run: pytest -q
+      - name: Validate Alembic migrations
+        run: alembic heads
+
+  docker-build:
+    needs: quality-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t mithra-ai-be:${{ github.sha }} .
+
+  deploy-oci:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: docker-build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy to OCI VM via SSH
+        if: ${{ secrets.OCI_SSH_KEY != '' }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            cd /opt/mithra/voice-ai-be
+            git pull origin main
+            docker compose up -d --build
+            curl -sf http://localhost:8000/health

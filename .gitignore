@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+# *.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+storage/
+*.db
+
+# Virtual environment
+venv/
+# env/
+.venv/
+
+# Logs
+*.log
+logs/
+# node_modules
+node_modules/
+# Build / distribution files
+build/
+dist/
+*.egg-info/
+*.egg
+.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+storage/
+*.db

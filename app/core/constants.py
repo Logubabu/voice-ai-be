@@ -55,6 +55,9 @@ class LLMProviderName(StrEnum):
     OPENAI = "openai"
     GEMINI = "gemini"
     GROQ = "groq"
+    CEREBRAS = "cerebras"
+    HUGGINGFACE = "huggingface"
+    OPENROUTER = "openrouter"
     OPENAI_COMPATIBLE = "openai_compatible"
 
 
@@ -167,7 +170,14 @@ class EmbeddingProviderName(StrEnum):
 
 
 PAID_LLM_PROVIDERS: frozenset[str] = frozenset(
-    {LLMProviderName.OPENAI, LLMProviderName.GEMINI, LLMProviderName.GROQ}
+    {
+        LLMProviderName.OPENAI,
+        LLMProviderName.GEMINI,
+        LLMProviderName.GROQ,
+        LLMProviderName.CEREBRAS,
+        LLMProviderName.HUGGINGFACE,
+        LLMProviderName.OPENROUTER,
+    }
 )
 PAID_STT_PROVIDERS: frozenset[str] = frozenset(
     {STTProviderName.OPENAI, STTProviderName.DEEPGRAM, STTProviderName.SARVAM, STTProviderName.GROQ}

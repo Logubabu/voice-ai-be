@@ -72,6 +72,18 @@ class ProviderSettings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
 
+    cerebras_enabled: bool = False
+    cerebras_api_key: str = ""
+    cerebras_model: str = "llama-3.3-70b"
+
+    huggingface_enabled: bool = False
+    huggingface_api_key: str = ""
+    huggingface_model: str = "meta-llama/Llama-3.1-8B-Instruct"
+
+    openrouter_enabled: bool = False
+    openrouter_api_key: str = ""
+    openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+
     elevenlabs_enabled: bool = False
     elevenlabs_api_key: str = ""
 
@@ -130,6 +142,9 @@ class ProviderSettings(BaseSettings):
         self._validate_paid_flag("openai", self.openai_enabled, self.openai_api_key)
         self._validate_paid_flag("gemini", self.gemini_enabled, self.gemini_api_key)
         self._validate_paid_flag("groq", self.groq_enabled, self.groq_api_key)
+        self._validate_paid_flag("cerebras", self.cerebras_enabled, self.cerebras_api_key)
+        self._validate_paid_flag("huggingface", self.huggingface_enabled, self.huggingface_api_key)
+        self._validate_paid_flag("openrouter", self.openrouter_enabled, self.openrouter_api_key)
         self._validate_paid_flag("elevenlabs", self.elevenlabs_enabled, self.elevenlabs_api_key)
         self._validate_paid_flag("deepgram", self.deepgram_enabled, self.deepgram_api_key)
         self._validate_paid_flag("sarvam", self.sarvam_enabled, self.sarvam_api_key)
@@ -161,6 +176,9 @@ class ProviderSettings(BaseSettings):
             LLMProviderName.OPENAI: (self.openai_enabled, "OPENAI_ENABLED"),
             LLMProviderName.GEMINI: (self.gemini_enabled, "GEMINI_ENABLED"),
             LLMProviderName.GROQ: (self.groq_enabled, "GROQ_ENABLED"),
+            LLMProviderName.CEREBRAS: (self.cerebras_enabled, "CEREBRAS_ENABLED"),
+            LLMProviderName.HUGGINGFACE: (self.huggingface_enabled, "HUGGINGFACE_ENABLED"),
+            LLMProviderName.OPENROUTER: (self.openrouter_enabled, "OPENROUTER_ENABLED"),
             LLMProviderName.OPENAI_COMPATIBLE: (
                 self.openai_compatible_enabled,
                 "OPENAI_COMPATIBLE_ENABLED",

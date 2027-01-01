@@ -283,6 +283,10 @@ async def test_telecalling_voice_bridge_crm_and_uptime_ssrf(client: AsyncClient)
         "cosyvoice_3",
         "pocket_tts",
         "fs_tts",
+        "cerebras",
+        "huggingface",
+        "openrouter",
+        "rnnoise",
     ]:
         assert expected in names
 

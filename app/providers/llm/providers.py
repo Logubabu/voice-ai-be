@@ -359,8 +359,32 @@ def build_llm_provider(name: str | None = None) -> LLMProvider:
             default_model=cfg.groq_model,
             enabled=cfg.groq_enabled,
         )
-    if target == LLMProviderName.GEMINI:
+    if target in {LLMProviderName.GEMINI, "google_ai_studio"}:
         return GeminiLLMProvider(cfg.gemini_api_key, cfg.gemini_model, cfg.gemini_enabled)
+    if target == LLMProviderName.CEREBRAS:
+        return OpenAICompatibleLLMProvider(
+            name=LLMProviderName.CEREBRAS,
+            base_url="https://api.cerebras.ai/v1",
+            api_key=cfg.cerebras_api_key,
+            default_model=cfg.cerebras_model,
+            enabled=cfg.cerebras_enabled,
+        )
+    if target == LLMProviderName.HUGGINGFACE:
+        return OpenAICompatibleLLMProvider(
+            name=LLMProviderName.HUGGINGFACE,
+            base_url="https://router.huggingface.co/v1",
+            api_key=cfg.huggingface_api_key,
+            default_model=cfg.huggingface_model,
+            enabled=cfg.huggingface_enabled,
+        )
+    if target == LLMProviderName.OPENROUTER:
+        return OpenAICompatibleLLMProvider(
+            name=LLMProviderName.OPENROUTER,
+            base_url="https://openrouter.ai/api/v1",
+            api_key=cfg.openrouter_api_key,
+            default_model=cfg.openrouter_model,
+            enabled=cfg.openrouter_enabled,
+        )
     if target == LLMProviderName.OPENAI_COMPATIBLE:
         return OpenAICompatibleLLMProvider(
             name=LLMProviderName.OPENAI_COMPATIBLE,

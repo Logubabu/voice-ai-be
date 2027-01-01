@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mithra-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mithra_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-mithra}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mithra_change_me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mithra} -d ${POSTGRES_DB:-mithra_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${OCI_IMAGE:-mithra-ai-be:latest}
+    container_name: mithra-ai-be
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - storage_data:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start-period: 20s
+      retries: 3
+
+  # Optional open-source services (enable with: docker compose --profile local-ai up -d)
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: mithra-qdrant
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  redis:
+    image: redis:7-alpine
+    container_name: mithra-redis
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+volumes:
+  pg_data:
+  storage_data:
+  qdrant_data:

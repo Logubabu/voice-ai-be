@@ -66,7 +66,7 @@ class ProviderSettings(BaseSettings):
 
     gemini_enabled: bool = False
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
 
     groq_enabled: bool = False
     groq_api_key: str = ""

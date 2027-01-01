@@ -277,8 +277,9 @@ class GeminiLLMProvider(LLMProvider):
         max_tokens: int = 512,
     ) -> LLMResult:
         self._ensure_ready()
+        retired = {"llama3.2:3b", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"}
         target_model = (
-            self.default_model if (not model or model == "llama3.2:3b" or ":" in model) else model
+            self.default_model if (not model or model in retired or ":" in model) else model
         )
         start = time.perf_counter()
         contents = [
@@ -299,7 +300,17 @@ class GeminiLLMProvider(LLMProvider):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, params={"key": self.api_key}, json=body)
-            resp.raise_for_status()
+            if resp.status_code == 404 and target_model != "gemini-2.5-flash":
+                target_model = "gemini-2.5-flash"
+                fallback_url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{target_model}:generateContent"
+                )
+                resp = await client.post(fallback_url, params={"key": self.api_key}, json=body)
+            if resp.is_error:
+                raise RuntimeError(
+                    f"Gemini API error ({resp.status_code}) for model {target_model}."
+                )
             data = resp.json()
         elapsed_ms = (time.perf_counter() - start) * 1000
         parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])

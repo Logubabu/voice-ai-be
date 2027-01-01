@@ -25,15 +25,29 @@ class PiperTTSProvider(TTSProvider):
     async def synthesize(
         self, text: str, *, voice_id: str = "default", speed: float = 1.0
     ) -> bytes:
-        exe = shutil.which(self.binary_path)
-        if not exe:
-            raise ProviderConfigurationError(
-                f"Piper binary '{self.binary_path}' not found on PATH."
-            )
+        import importlib.util
+        import io
+        import wave
+
         model = voice_id if (voice_id != "default" and Path(voice_id).exists()) else self.model_path
         if not model or not Path(model).exists():
             raise ProviderConfigurationError(
                 "PIPER_MODEL_PATH must point to a valid Piper .onnx voice model."
+            )
+
+        if importlib.util.find_spec("piper") is not None:
+            from piper.voice import PiperVoice  # type: ignore[import-not-found]
+
+            voice = PiperVoice.load(model)
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                voice.synthesize_wav(text, wf)
+            return buf.getvalue()
+
+        exe = shutil.which(self.binary_path)
+        if not exe:
+            raise ProviderConfigurationError(
+                f"Piper binary '{self.binary_path}' not found and piper-tts not installed."
             )
         length_scale = max(0.5, min(2.0, 1.0 / max(speed, 0.5)))
         proc = await asyncio.create_subprocess_exec(
@@ -56,13 +70,16 @@ class PiperTTSProvider(TTSProvider):
         return stdout
 
     async def health_check(self) -> ProviderHealth:
+        import importlib.util
+
+        py_ok = importlib.util.find_spec("piper") is not None
         exe = shutil.which(self.binary_path)
         model_ok = bool(self.model_path and Path(self.model_path).exists())
-        healthy = bool(exe and model_ok)
-        if not exe:
+        healthy = bool((py_ok or exe) and model_ok)
+        if not (py_ok or exe):
             msg = f"Piper binary '{self.binary_path}' not installed."
         elif not model_ok:
-            msg = "Piper binary found, PIPER_MODEL_PATH not configured."
+            msg = "Piper ready, PIPER_MODEL_PATH not configured."
         else:
             msg = "Piper TTS ready."
         return ProviderHealth(

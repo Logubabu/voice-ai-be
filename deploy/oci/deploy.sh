@@ -1,42 +1,34 @@
 #!/usr/bin/env bash
+# Usage: deploy.sh <image>   (runs on the VM from /opt/mithra)
 set -euo pipefail
+cd "$(dirname "$0")"
+NEW_IMAGE="${1:?image required}"
+PREV_IMAGE="$(cat current-image 2>/dev/null || true)"
 
-APP_DIR="${APP_DIR:-/opt/mithra/voice-ai-be}"
-IMAGE_URI="${1:-}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8000/health}"
+dc() { docker compose -f compose.yml "$@"; }
 
-cd "$APP_DIR"
+export IMAGE="$NEW_IMAGE"
+dc pull backend
+dc up -d --wait postgres
 
-PREV_IMAGE="$(docker inspect --format='{{.Config.Image}}' mithra-ai-be 2>/dev/null || true)"
+# Back up before migrating; keep the latest 7
+mkdir -p backups
+dc exec -T postgres pg_dump -U mithra -Fc mithra_ai > "backups/$(date +%Y%m%d-%H%M%S).dump"
+ls -1t backups/*.dump | tail -n +8 | xargs -r rm --
 
-if [[ -n "$IMAGE_URI" ]]; then
-  export OCI_IMAGE="$IMAGE_URI"
-  docker pull "$OCI_IMAGE"
+dc run --rm --no-deps backend alembic upgrade head
+
+if dc up -d --wait --wait-timeout 180 backend; then
+  echo "$NEW_IMAGE" > current-image
+  dc up -d caddy
+  dc restart caddy
+  docker image prune -af --filter "until=168h" >/dev/null
+  echo "Deployed $NEW_IMAGE"
 else
-  git fetch origin
-  git pull --ff-only origin "${DEPLOY_BRANCH:-main}"
-  docker compose build backend
-fi
-
-echo "Running Alembic migrations..."
-docker compose run --rm --no-deps backend alembic upgrade head
-
-echo "Starting updated backend container..."
-docker compose up -d --remove-orphans backend
-
-echo "Waiting for health check at $HEALTH_URL..."
-for i in $(seq 1 18); do
-  if curl -sf "$HEALTH_URL" >/dev/null; then
-    echo "Deployment healthy!"
-    docker image prune -f >/dev/null 2>&1 || true
-    exit 0
+  dc logs --tail 80 backend
+  if [[ -n "$PREV_IMAGE" ]]; then
+    echo "Rolling back to $PREV_IMAGE (database migrations are NOT reverted)"
+    IMAGE="$PREV_IMAGE" dc up -d --wait backend
   fi
-  sleep 5
-done
-
-echo "Health check failed! Attempting rollback..."
-if [[ -n "$PREV_IMAGE" ]]; then
-  export OCI_IMAGE="$PREV_IMAGE"
-  docker compose up -d --remove-orphans backend
+  exit 1
 fi
-exit 1

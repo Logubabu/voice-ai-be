@@ -1,0 +1,6 @@
+{$API_DOMAIN} {
+	encode gzip
+	@internal path /metrics /api/v1/metrics
+	respond @internal 404
+	reverse_proxy 127.0.0.1:8000
+}

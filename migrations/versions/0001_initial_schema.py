@@ -28,7 +28,8 @@ TENANT_SCOPED_TABLES: tuple[str, ...] = (
     "api_keys",
     "integrations",
     "provider_configurations",
-    "usage_records",
+    "usage_events",
+    "usage_aggregates",
     "subscriptions",
     "payments",
 )

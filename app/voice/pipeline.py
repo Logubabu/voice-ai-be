@@ -285,7 +285,7 @@ class VoicePipelineRunner:
                     stt = build_stt_provider(stt_name)
                     transcript = await asyncio.wait_for(
                         stt.transcribe(audio_bytes, language=self.agent.language),
-                        timeout=timeout_s,
+                        timeout=max(timeout_s, 20.0),
                     )
                     stt_ms = (time.perf_counter() - stt_start) * 1000
                     circuit_breakers.record_success("stt", stt_name, stt_ms)
@@ -304,8 +304,9 @@ class VoicePipelineRunner:
                     break
                 except Exception as exc:
                     stt_ms = (time.perf_counter() - stt_start) * 1000
-                    circuit_breakers.record_failure("stt", stt_name, str(exc))
-                    last_stt_err = exc
+                    err_msg = str(exc) or type(exc).__name__
+                    circuit_breakers.record_failure("stt", stt_name, err_msg)
+                    last_stt_err = RuntimeError(err_msg)
                     prev_failed_stt = stt_name
             else:
                 error_text = f"All STT providers failed: {last_stt_err}"

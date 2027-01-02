@@ -16,6 +16,23 @@ from app.core.constants import STTProviderName
 from app.core.provider_config import ProviderConfigurationError
 from app.providers.base import ProviderHealth, STTProvider
 
+_WHISPER_MODEL_CACHE: dict[str, object] = {}
+
+
+def _get_cached_whisper_model(model_size: str) -> object:
+    """Load and cache WhisperModel in memory so turns never reload or hit HF on every request."""
+    cached = _WHISPER_MODEL_CACHE.get(model_size)
+    if cached is not None:
+        return cached
+    from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+    try:
+        model = WhisperModel(model_size, device="cpu", compute_type="int8", local_files_only=True)
+    except Exception:
+        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    _WHISPER_MODEL_CACHE[model_size] = model
+    return model
+
 
 def _decode_audio_for_whisper(audio_bytes: bytes) -> Any:
     """Decode WAV bytes directly to 16kHz mono float32 ndarray to avoid PyAV metadata_errors."""
@@ -52,9 +69,7 @@ class FasterWhisperSTTProvider(STTProvider):
 
     def _load_model(self) -> object:
         if self._model is None:
-            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-
-            self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+            self._model = _get_cached_whisper_model(self.model_size)
         return self._model
 
     async def transcribe(self, audio_bytes: bytes, *, language: str = "en") -> str:
@@ -253,9 +268,7 @@ class TinyASRSTTProvider(STTProvider):
 
         def _run_sync() -> str:
             if self._model is None:
-                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-
-                self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+                self._model = _get_cached_whisper_model(self.model_size)
             audio_input = _decode_audio_for_whisper(audio_bytes)
             segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
                 audio_input, language=language.split("-")[0], beam_size=1

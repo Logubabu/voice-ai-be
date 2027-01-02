@@ -110,10 +110,14 @@ async def test_user_feature_permission_matrix_and_subscription_quota(client: Asy
     )
     assert blocked.status_code == 403
 
-    # Manual subscription assignment (works with PAYMENT_ENABLED=false)
+    # Manual subscription assignment requires platform super_admin
+    from app.core.security import create_access_token
+
+    sa_token = create_access_token(admin["user_id"], admin["org_id"], "super_admin")
+    sa_headers = {"Authorization": f"Bearer {sa_token}"}
     sub_resp = await client.post(
         "/api/v1/subscriptions/assign",
-        headers=headers,
+        headers=sa_headers,
         json={
             "plan_code": "custom-voice",
             "plan_type": "custom",
@@ -126,7 +130,7 @@ async def test_user_feature_permission_matrix_and_subscription_quota(client: Asy
     assert sub_resp.json()["status"] == "active"
 
     # Suspend subscription -> telecalling blocked
-    await client.post("/api/v1/subscriptions/suspend", headers=headers)
+    await client.post("/api/v1/subscriptions/suspend", headers=sa_headers)
     sub_blocked = await client.post(
         "/api/v1/telecalling/incoming",
         headers=headers,
@@ -290,14 +294,14 @@ async def test_telecalling_voice_bridge_crm_and_uptime_ssrf(client: AsyncClient)
     ]:
         assert expected in names
 
-    # Voice FE credential login -> self-describing API key -> X-API-Key access
+    # Voice FE credential login -> short-lived Bearer session token
     client.cookies.clear()
     vlogin = await client.post(
         "/api/v1/auth/voice-login",
         json={"email": "ops-admin@example.com", "password": "StrongPassword!123"},
     )
     assert vlogin.status_code == 200, vlogin.text
-    vkey = vlogin.json()["api_key"]
-    assert "." in vkey
-    agents_resp = await client.get("/api/v1/agents/", headers={"X-API-Key": vkey})
+    vtoken = vlogin.json()["access_token"]
+    assert vtoken.count(".") == 2
+    agents_resp = await client.get("/api/v1/agents/", headers={"Authorization": f"Bearer {vtoken}"})
     assert agents_resp.status_code == 200

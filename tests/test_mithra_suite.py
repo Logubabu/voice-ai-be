@@ -339,7 +339,7 @@ async def test_api_key_auth_tools_ssrf_vault_and_analytics(client: AsyncClient) 
     assert integ.json()["has_credentials"] is True
     assert "never-expose" not in integ.text
 
-    # Restricted SQL tool blocks DROP/DELETE
+    # Restricted SQL tool type is disabled at creation time
     tool = await client.post(
         "/api/v1/tools/",
         headers=headers,
@@ -349,10 +349,7 @@ async def test_api_key_auth_tools_ssrf_vault_and_analytics(client: AsyncClient) 
             "config": {"query_template": "DROP TABLE users"},
         },
     )
-    assert tool.status_code == 201
-    res = await client.post(f"/api/v1/tools/{tool.json()['id']}/test", headers=headers, json={})
-    assert res.status_code == 200
-    assert res.json()["status"] == "error"
+    assert tool.status_code == 422
 
     # Real analytics endpoints return zeros cleanly (no fake stats)
     ov = await client.get("/api/v1/analytics/overview", headers=headers)

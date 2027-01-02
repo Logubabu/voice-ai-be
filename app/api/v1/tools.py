@@ -5,8 +5,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.tool_engine import ToolEngine
-from app.api.deps import AuthContext, get_auth_context
-from app.core.errors import NotFoundError
+from app.api.deps import AuthContext, get_auth_context, require_roles
+from app.core.constants import ToolType, UserRole
+from app.core.errors import NotFoundError, ValidationError
 from app.core.security import encrypt_secret
 from app.database.session import get_db
 from app.models.agent import Tool, ToolExecutionLog
@@ -43,9 +44,11 @@ async def list_tools(
 @router.post("/", response_model=ToolResponse, status_code=201)
 async def create_tool(
     payload: ToolCreateRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> ToolResponse:
+    if payload.tool_type == ToolType.RESTRICTED_DB_QUERY:
+        raise ValidationError("Raw SQL tool type 'restricted_db_query' is disabled.")
     tool = Tool(
         organization_id=ctx.organization.id,
         name=payload.name,
@@ -103,9 +106,11 @@ async def get_tool(
 async def update_tool(
     tool_id: str,
     payload: ToolUpdateRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> ToolResponse:
+    if payload.tool_type == ToolType.RESTRICTED_DB_QUERY:
+        raise ValidationError("Raw SQL tool type 'restricted_db_query' is disabled.")
     tool = (
         await db.execute(
             select(Tool).where(Tool.id == tool_id, Tool.organization_id == ctx.organization.id)
@@ -135,7 +140,7 @@ async def update_tool(
 @router.delete("/{tool_id}")
 async def delete_tool(
     tool_id: str,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     tool = (
@@ -154,7 +159,7 @@ async def delete_tool(
 async def test_tool(
     tool_id: str,
     payload: ToolTestRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     """Execute a tool safely with timeout, SSRF guard, and audit logging."""

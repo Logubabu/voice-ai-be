@@ -1,8 +1,9 @@
 """Authentication, token rotation, verification, password reset, and session endpoints."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,14 +13,19 @@ from app.core.constants import (
     ACCESS_COOKIE_NAME,
     ALL_FEATURE_CODES,
     REFRESH_COOKIE_NAME,
-    EntitlementStatus,
 )
 from app.core.errors import NotFoundError, UnauthorizedError
-from app.core.security import generate_api_key, generate_opaque_token, hash_password, hash_token
+from app.core.security import (
+    create_access_token,
+    decode_token,
+    generate_opaque_token,
+    hash_password,
+    hash_token,
+)
 from app.database.session import get_db
 from app.models.entitlements import FeaturePermission
 from app.models.identity import User, UserSession
-from app.models.platform import ApiKey, Subscription
+from app.models.platform import Subscription
 from app.schemas.auth import (
     ForgotPasswordRequest,
     LoginRequest,
@@ -35,6 +41,7 @@ from app.schemas.auth import (
 from app.services.auth_service import login_user, register_user, rotate_refresh_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
@@ -113,7 +120,7 @@ async def voice_login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    """Verify user credentials and issue a self-describing API key for Voice AI FE."""
+    """Verify user credentials and issue a short-lived signed session token for Voice AI FE."""
     user, org, _access, _refresh = await login_user(
         db,
         email=payload.email,
@@ -139,39 +146,22 @@ async def voice_login(
     sub = (
         await db.execute(select(Subscription).where(Subscription.organization_id == org.id))
     ).scalar_one_or_none()
+    sec = get_settings().security
     now = datetime.now(UTC)
-    expires_at = now + timedelta(days=30)
+    expires_at = now + timedelta(minutes=sec.access_token_expire_minutes)
 
     claims = {
         "user_id": user.id,
         "email": user.email,
         "full_name": user.full_name,
-        "role": user.role,
-        "organization_id": org.id,
         "organization_name": org.name,
         "plan_code": sub.plan_code if sub else "free",
         "scopes": scopes,
-        "issued_at": now.isoformat(),
-        "expires_at": expires_at.isoformat(),
     }
-    plaintext, prefix, key_hash = generate_api_key(claims=claims)
-    key = ApiKey(
-        organization_id=org.id,
-        created_by_user_id=user.id,
-        assigned_user_id=user.id,
-        subscription_id=sub.id if sub else None,
-        name=f"Voice FE Session ({user.email})",
-        key_prefix=prefix,
-        key_hash=key_hash,
-        scopes=scopes,
-        status=EntitlementStatus.ACTIVE,
-        rate_limit_per_minute=120,
-        expires_at=expires_at,
-    )
-    db.add(key)
-    await db.commit()
+    session_token = create_access_token(user.id, org.id, user.role, extra=claims)
     return {
-        "api_key": plaintext,
+        "access_token": session_token,
+        "token_type": "bearer",
         "expires_at": expires_at.isoformat(),
     }
 
@@ -198,8 +188,29 @@ async def refresh(
 
 
 @router.post("/logout")
-async def logout(response: Response) -> dict[str, str]:
-    """Clear HTTP-only auth cookies."""
+async def logout(
+    request: Request,
+    response: Response,
+    payload: RefreshTokenRequest | None = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Revoke refresh session in DB and clear HTTP-only auth cookies."""
+    raw_refresh = (payload.refresh_token if payload else None) or request.cookies.get(
+        REFRESH_COOKIE_NAME
+    )
+    if raw_refresh:
+        try:
+            decoded = decode_token(raw_refresh, expected_type="refresh")
+            sid = str(decoded.get("sid", ""))
+            if sid:
+                sess = (
+                    await db.execute(select(UserSession).where(UserSession.id == sid))
+                ).scalar_one_or_none()
+                if sess is not None and sess.revoked_at is None:
+                    sess.revoked_at = datetime.now(UTC)
+                    await db.commit()
+        except Exception as exc:
+            logger.debug("Refresh token revocation skipped on logout: %s", exc)
     response.delete_cookie(ACCESS_COOKIE_NAME)
     response.delete_cookie(REFRESH_COOKIE_NAME)
     return {"message": "Logged out."}

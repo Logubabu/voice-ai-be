@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext, get_auth_context, require_roles
+from app.api.deps import AuthContext, enforce_role_hierarchy, get_auth_context, require_roles
 from app.core.constants import UserRole
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security import generate_opaque_token, hash_token
@@ -89,6 +89,7 @@ async def invite_member(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Create a tenant-scoped team invitation."""
+    enforce_role_hierarchy(ctx.role, payload.role)
     email = payload.email.lower()
     existing_member = (
         await db.execute(
@@ -133,6 +134,7 @@ async def update_member_role(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Update a team member's role within the organization."""
+    enforce_role_hierarchy(ctx.role, payload.role)
     member = (
         await db.execute(
             select(OrganizationMember).where(

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext, get_auth_context
+from app.api.deps import AuthContext, get_auth_context, require_scopes
 from app.core.constants import FeatureCode, UsageCategory
 from app.core.errors import ForbiddenError, NotFoundError
 from app.database.session import get_db
@@ -17,7 +17,19 @@ from app.models.telecalling import CallCampaign, CallContact, CallRecord, CallSu
 from app.services.entitlement_service import require_feature
 from app.services.usage_service import UsageMeteringService
 
-router = APIRouter(prefix="/telecalling", tags=["telecalling"])
+router = APIRouter(
+    prefix="/telecalling",
+    tags=["telecalling"],
+    dependencies=[
+        Depends(
+            require_scopes(
+                FeatureCode.TELECALLING,
+                FeatureCode.TELECALLING_INCOMING,
+                FeatureCode.TELECALLING_OUTGOING,
+            )
+        )
+    ],
+)
 
 
 class CampaignCreateRequest(BaseModel):

@@ -112,7 +112,7 @@ async def list_plans(
 @router.post("/plans", response_model=SubscriptionPlanResponse, status_code=201)
 async def create_plan(
     payload: SubscriptionPlanCreateRequest,
-    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN)),
+    ctx: AuthContext = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> SubscriptionPlanResponse:
     plan = SubscriptionPlan(**payload.model_dump())
@@ -148,7 +148,7 @@ async def get_current_subscription(
 @router.post("/assign", response_model=OrganizationSubscriptionResponse)
 async def assign_subscription_manually(
     payload: ManualAssignSubscriptionRequest,
-    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN)),
+    ctx: AuthContext = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationSubscriptionResponse:
     """Manually assign a subscription (works with PAYMENT_ENABLED=false)."""
@@ -188,7 +188,7 @@ async def assign_subscription_manually(
 @router.post("/extend", response_model=OrganizationSubscriptionResponse)
 async def extend_subscription(
     payload: ExtendSubscriptionRequest,
-    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN)),
+    ctx: AuthContext = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationSubscriptionResponse:
     sub = await _get_org_subscription(db, ctx.organization.id)
@@ -204,7 +204,7 @@ async def extend_subscription(
 
 @router.post("/suspend", response_model=OrganizationSubscriptionResponse)
 async def suspend_subscription(
-    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN)),
+    ctx: AuthContext = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationSubscriptionResponse:
     sub = await _get_org_subscription(db, ctx.organization.id)
@@ -216,7 +216,7 @@ async def suspend_subscription(
 
 @router.post("/reactivate", response_model=OrganizationSubscriptionResponse)
 async def reactivate_subscription(
-    ctx: AuthContext = Depends(require_roles(UserRole.ADMIN)),
+    ctx: AuthContext = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationSubscriptionResponse:
     sub = await _get_org_subscription(db, ctx.organization.id)

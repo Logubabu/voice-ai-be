@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext
+from app.api.deps import AuthContext, require_scopes
 from app.core.config import get_settings
 from app.core.constants import FeatureCode
 from app.core.errors import NotFoundError, ValidationError
@@ -15,7 +15,11 @@ from app.database.session import get_db
 from app.models.voice_bridge import BusinessProfile
 from app.services.entitlement_service import require_feature
 
-router = APIRouter(prefix="/voice-bridge", tags=["voice-bridge"])
+router = APIRouter(
+    prefix="/voice-bridge",
+    tags=["voice-bridge"],
+    dependencies=[Depends(require_scopes(FeatureCode.VOICE_BRIDGE))],
+)
 
 # Languages verified against configured open-source STT/TTS/LLM capabilities
 PROVIDER_LANGUAGE_CAPABILITIES: dict[str, list[str]] = {

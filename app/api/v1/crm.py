@@ -8,14 +8,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext
+from app.api.deps import AuthContext, require_scopes
 from app.core.constants import FeatureCode
 from app.core.errors import NotFoundError
 from app.database.session import get_db
 from app.models.crm import CrmContact
 from app.services.entitlement_service import require_feature
 
-router = APIRouter(prefix="/crm", tags=["crm"])
+router = APIRouter(
+    prefix="/crm",
+    tags=["crm"],
+    dependencies=[Depends(require_scopes(FeatureCode.CRM))],
+)
 
 
 class CrmContactCreateRequest(BaseModel):

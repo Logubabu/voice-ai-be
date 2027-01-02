@@ -1,6 +1,8 @@
 """Real-time Voice AI session lifecycle, WebSocket streaming, barge-in, and WebRTC signaling."""
 
 import base64
+import hashlib
+import hmac
 import logging
 from datetime import UTC, datetime
 
@@ -10,19 +12,24 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import AuthContext, get_auth_context
+from app.api.deps import (
+    AuthContext,
+    authenticate_api_key,
+    get_auth_context,
+    require_scopes,
+)
+from app.core.config import get_settings
 from app.core.constants import (
     ACCESS_COOKIE_NAME,
-    API_KEY_DISPLAY_LEN,
     ConversationStatus,
-    EntitlementStatus,
+    FeatureCode,
 )
 from app.core.errors import NotFoundError
-from app.core.security import decode_token, verify_hash_constant_time
+from app.core.security import decode_token
 from app.database.session import get_db, get_session_factory
 from app.models.agent import Agent, AgentConfiguration
 from app.models.conversation import Conversation, ConversationMessage
-from app.models.platform import ApiKey
+from app.models.identity import Organization, User
 from app.schemas.platform import ConversationCreateRequest, ConversationResponse
 from app.voice.pipeline import VoicePipelineRunner, voice_sessions
 from app.voice.webrtc_pipeline import webrtc_manager
@@ -34,7 +41,14 @@ logger = logging.getLogger(__name__)
 @router.post("/sessions", response_model=ConversationResponse, status_code=201)
 async def create_voice_session(
     payload: ConversationCreateRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(
+        require_scopes(
+            FeatureCode.VOICE_TO_TEXT,
+            FeatureCode.LLM_TEXT,
+            FeatureCode.LLM_RESPONSE,
+            FeatureCode.TEXT_TO_VOICE,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> ConversationResponse:
     """Create a real conversation session bound to a tenant-scoped agent."""
@@ -150,15 +164,45 @@ class WebRTCPatchRequest(BaseModel):
 
 
 @router.get("/webrtc/ice-servers")
-async def get_webrtc_ice_servers() -> dict[str, object]:
-    """Return ICE servers (STUN/TURN) for browser WebRTC negotiation."""
-    return {"ice_servers": webrtc_manager.get_ice_servers_payload()}
+async def get_webrtc_ice_servers(
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict[str, object]:
+    """Return authenticated ICE servers (STUN + short-lived HMAC TURN credentials)."""
+    servers: list[dict[str, object]] = list(webrtc_manager.get_ice_servers_payload())
+    sec = get_settings().security
+    if sec.turn_shared_secret and sec.turn_urls:
+        expiry = int(datetime.now(UTC).timestamp()) + sec.turn_ttl_seconds
+        username = f"{expiry}:{ctx.organization.id}"
+        digest = hmac.new(
+            sec.turn_shared_secret.encode("utf-8"),
+            username.encode("utf-8"),
+            hashlib.sha1,
+        ).digest()
+        credential = base64.b64encode(digest).decode("ascii")
+        urls = [u.strip() for u in sec.turn_urls.split(",") if u.strip()]
+        if urls:
+            servers.append(
+                {
+                    "urls": urls,
+                    "username": username,
+                    "credential": credential,
+                    "ttl_seconds": sec.turn_ttl_seconds,
+                }
+            )
+    return {"ice_servers": servers}
 
 
 @router.post("/webrtc/offer")
 async def webrtc_offer(
     req: WebRTCOfferRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(
+        require_scopes(
+            FeatureCode.VOICE_TO_TEXT,
+            FeatureCode.LLM_TEXT,
+            FeatureCode.LLM_RESPONSE,
+            FeatureCode.TEXT_TO_VOICE,
+        )
+    ),
 ) -> dict[str, object]:
     """Negotiate WebRTC SDP offer/answer and attach Pipecat real-time pipeline."""
     call_db = get_session_factory()()
@@ -203,8 +247,11 @@ async def webrtc_offer(
 
 
 @router.patch("/webrtc/patch")
-async def webrtc_patch(req: WebRTCPatchRequest) -> dict[str, str]:
-    """Handle trickle ICE candidates from the browser."""
+async def webrtc_patch(
+    req: WebRTCPatchRequest,
+    _ctx: AuthContext = Depends(get_auth_context),
+) -> dict[str, str]:
+    """Handle trickle ICE candidates from an authenticated browser peer."""
     await webrtc_manager.handle_patch(
         pc_id=req.pc_id,
         candidates=[c.model_dump() for c in req.candidates],
@@ -212,26 +259,24 @@ async def webrtc_patch(req: WebRTCPatchRequest) -> dict[str, str]:
     return {"status": "ok"}
 
 
-async def _resolve_ws_api_key_org(db: AsyncSession, raw_key: str) -> str | None:
-    prefix = raw_key[:API_KEY_DISPLAY_LEN]
-    candidates = (
-        (
-            await db.execute(
-                select(ApiKey).where(ApiKey.key_prefix == prefix, ApiKey.revoked_at.is_(None))
-            )
-        )
-        .scalars()
-        .all()
-    )
-    now = datetime.now(UTC)
-    for key in candidates:
-        if verify_hash_constant_time(raw_key, key.key_hash):
-            if key.status != EntitlementStatus.ACTIVE or key.suspended_at is not None:
-                return None
-            if key.expires_at and key.expires_at.replace(tzinfo=UTC) < now:
-                return None
-            return key.organization_id
-    return None
+async def _authenticate_ws_jwt(db: AsyncSession, token: str) -> str | None:
+    try:
+        payload = decode_token(token, expected_type="access")
+    except Exception:
+        return None
+    user_id = str(payload.get("sub", ""))
+    org_id = str(payload.get("org_id", ""))
+    if not user_id or not org_id:
+        return None
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None or not user.is_active:
+        return None
+    org = (
+        await db.execute(select(Organization).where(Organization.id == org_id))
+    ).scalar_one_or_none()
+    if org is None or not org.is_active:
+        return None
+    return org.id
 
 
 @router.websocket("/ws/{session_id}")
@@ -242,35 +287,43 @@ async def voice_websocket(websocket: WebSocket, session_id: str) -> None:
     token = websocket.query_params.get("token") or websocket.cookies.get(ACCESS_COOKIE_NAME)
     header_api_key = websocket.headers.get("x-api-key")
 
-    if token:
-        try:
-            payload = decode_token(token, expected_type="access")
-            org_id = str(payload.get("org_id", ""))
-        except Exception:
-            await websocket.close(code=4401, reason="Invalid token.")
-            return
-    elif header_api_key:
-        async with get_session_factory()() as auth_db:
-            org_id = (await _resolve_ws_api_key_org(auth_db, header_api_key)) or ""
-        if not org_id:
-            await websocket.close(code=4401, reason="Invalid API key.")
-            return
-    else:
-        # Browser WebSocket clients send API key in initial session.auth/session.config frame
-        try:
-            first_msg = await websocket.receive_json()
-        except Exception:
-            await websocket.close(code=4401, reason="Authentication required.")
-            return
-        raw_key = str(first_msg.get("api_key", "")).strip()
-        if not raw_key:
-            await websocket.close(code=4401, reason="Authentication required.")
-            return
-        async with get_session_factory()() as auth_db:
-            org_id = (await _resolve_ws_api_key_org(auth_db, raw_key)) or ""
-        if not org_id:
-            await websocket.close(code=4401, reason="Invalid or expired API key.")
-            return
+    async with get_session_factory()() as auth_db:
+        if token:
+            org_id = (await _authenticate_ws_jwt(auth_db, token)) or ""
+            if not org_id:
+                await websocket.close(code=4401, reason="Invalid or inactive token account.")
+                return
+        elif header_api_key:
+            try:
+                ctx = await authenticate_api_key(auth_db, header_api_key)
+                org_id = ctx.organization.id
+            except Exception as exc:
+                await websocket.close(code=4401, reason=str(exc)[:100])
+                return
+        else:
+            # Browser WebSocket clients send token or API key in initial frame
+            try:
+                first_msg = await websocket.receive_json()
+            except Exception:
+                await websocket.close(code=4401, reason="Authentication required.")
+                return
+            raw_token = str(first_msg.get("token") or first_msg.get("access_token") or "").strip()
+            raw_key = str(first_msg.get("api_key", "")).strip()
+            if raw_token:
+                org_id = (await _authenticate_ws_jwt(auth_db, raw_token)) or ""
+            elif raw_key and raw_key.count(".") == 2:
+                # Short-lived JWT session token passed in api_key field
+                org_id = (await _authenticate_ws_jwt(auth_db, raw_key)) or ""
+            elif raw_key:
+                try:
+                    ctx = await authenticate_api_key(auth_db, raw_key)
+                    org_id = ctx.organization.id
+                except Exception as exc:
+                    await websocket.close(code=4401, reason=str(exc)[:100])
+                    return
+            if not org_id:
+                await websocket.close(code=4401, reason="Invalid or expired credentials.")
+                return
 
     cancel_event = voice_sessions.register(session_id)
 

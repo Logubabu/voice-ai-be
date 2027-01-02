@@ -7,9 +7,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext, get_auth_context
+from app.api.deps import AuthContext, get_auth_context, require_scopes
 from app.core.config import get_settings
-from app.core.constants import ALLOWED_DOCUMENT_EXTENSIONS, DocumentStatus
+from app.core.constants import ALLOWED_DOCUMENT_EXTENSIONS, DocumentStatus, FeatureCode
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.database.session import get_db, get_session_factory
 from app.models.knowledge import Document, KnowledgeBase
@@ -23,7 +23,11 @@ from app.schemas.platform import (
     SearchKnowledgeRequest,
 )
 
-router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
+router = APIRouter(
+    prefix="/knowledge-bases",
+    tags=["knowledge-bases"],
+    dependencies=[Depends(require_scopes(FeatureCode.RAG_RETRIEVAL, FeatureCode.EMBEDDING))],
+)
 
 
 async def _get_org_kb(db: AsyncSession, org_id: str, kb_id: str) -> KnowledgeBase:

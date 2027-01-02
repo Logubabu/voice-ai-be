@@ -1,27 +1,22 @@
 """Modular AI Agent tool-calling engine with permissions, SSRF guard, and audit logging."""
 
 import asyncio
-import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.constants import ToolType
 from app.core.security import decrypt_secret
-from app.models.agent import Tool, ToolExecutionLog
+from app.models.agent import Agent, Tool, ToolExecutionLog
+from app.models.conversation import Conversation
 from app.providers.search.providers import build_search_provider
 from app.rag.service import search_knowledge_bases
 from app.utils.common import validate_outbound_url
-
-_FORBIDDEN_SQL_RE = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|exec|pragma|attach)\b",
-    re.IGNORECASE,
-)
 
 CustomFunc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 _CUSTOM_FUNCTIONS: dict[str, CustomFunc] = {}
@@ -30,19 +25,6 @@ _CUSTOM_FUNCTIONS: dict[str, CustomFunc] = {}
 def register_custom_function(name: str, func: CustomFunc) -> None:
     """Register a safe, allowlisted in-process custom agent tool function."""
     _CUSTOM_FUNCTIONS[name] = func
-
-
-def _validate_restricted_sql(query: str) -> str:
-    stripped = query.strip().rstrip(";")
-    if not stripped.lower().startswith("select "):
-        raise ValueError("Only read-only SELECT queries are allowed.")
-    if ";" in stripped or "--" in stripped or "/*" in stripped:
-        raise ValueError("Multi-statement queries and SQL comments are forbidden.")
-    if _FORBIDDEN_SQL_RE.search(stripped):
-        raise ValueError("Query contains forbidden SQL keywords.")
-    if " limit " not in stripped.lower():
-        stripped = f"{stripped} LIMIT 25"
-    return stripped
 
 
 class ToolEngine:
@@ -136,11 +118,25 @@ class ToolEngine:
             return await self._execute_rest_api(tool, args)
 
         if ttype == ToolType.RESTRICTED_DB_QUERY:
-            sql = str(tool.config.get("query_template") or args.get("query", ""))
-            safe_sql = _validate_restricted_sql(sql)
-            res = await self.session.execute(text(safe_sql))
-            rows = [dict(row._mapping) for row in res.fetchmany(25)]
-            return {"rows": rows, "row_count": len(rows)}
+            preset = str(tool.config.get("preset", "")).strip()
+            if preset == "active_agents":
+                res = await self.session.execute(
+                    select(Agent.id, Agent.name, Agent.language, Agent.is_active)
+                    .where(Agent.organization_id == self.organization_id, Agent.is_active.is_(True))
+                    .limit(25)
+                )
+                rows = [dict(r._mapping) for r in res.all()]
+                return {"rows": rows, "row_count": len(rows)}
+            if preset == "recent_conversations":
+                res = await self.session.execute(
+                    select(Conversation.id, Conversation.status, Conversation.started_at)
+                    .where(Conversation.organization_id == self.organization_id)
+                    .order_by(Conversation.started_at.desc())
+                    .limit(25)
+                )
+                rows = [dict(r._mapping) for r in res.all()]
+                return {"rows": rows, "row_count": len(rows)}
+            raise PermissionError("Arbitrary SQL queries are disabled; use a tenant-scoped preset.")
 
         if ttype == ToolType.CUSTOM_FUNCTION:
             fn_name = str(tool.config.get("function_name", tool.name))

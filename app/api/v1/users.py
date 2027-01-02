@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext, get_auth_context, require_roles
+from app.api.deps import AuthContext, enforce_role_hierarchy, get_auth_context, require_roles
 from app.core.constants import UserRole
 from app.core.errors import AppError, ConflictError, ForbiddenError, NotFoundError
 from app.core.security import hash_password
@@ -134,6 +134,7 @@ async def create_user(
     db: AsyncSession = Depends(get_db),
 ) -> AdminUserDetailResponse:
     """Create a user directly inside the caller's organization."""
+    enforce_role_hierarchy(ctx.role, payload.role)
     normalized_email = payload.email.strip().lower()
     existing = (
         await db.execute(select(User.id).where(User.email == normalized_email))
@@ -219,9 +220,10 @@ async def set_user_role(
     db: AsyncSession = Depends(get_db),
 ) -> UserResponse:
     """Update a user's role within the organization."""
-    if payload.role == UserRole.SUPER_ADMIN and ctx.role != UserRole.SUPER_ADMIN:
-        raise ForbiddenError("Only a super_admin can assign the super_admin role.")
+    enforce_role_hierarchy(ctx.role, payload.role)
     user, member = await _load_target_membership(db, ctx, user_id)
+    if user.role == UserRole.SUPER_ADMIN and ctx.role != UserRole.SUPER_ADMIN:
+        raise ForbiddenError("Only a super_admin can modify a super_admin user.")
     user.role = payload.role
     if member is not None:
         member.role = payload.role

@@ -12,6 +12,14 @@ class UserRole(StrEnum):
     USER = "user"
 
 
+ROLE_HIERARCHY: dict[str, int] = {
+    UserRole.USER: 1,
+    UserRole.CLIENT: 2,
+    UserRole.ADMIN: 3,
+    UserRole.SUPER_ADMIN: 4,
+}
+
+
 class ConversationStatus(StrEnum):
     """Lifecycle status for a voice or chat conversation."""
 

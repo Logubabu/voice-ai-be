@@ -5,11 +5,14 @@ import importlib.util
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
+from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ConversationStatus
+from app.database.session import get_session_factory
 from app.models.agent import Agent, AgentConfiguration
 from app.models.conversation import Conversation, ConversationMessage
 from app.providers.llm.providers import build_llm_provider
@@ -82,43 +85,116 @@ class VoiceSessionManager:
 voice_sessions = VoiceSessionManager()
 
 
+@dataclass(slots=True)
+class AgentSnapshot:
+    id: str
+    organization_id: str
+    language: str
+
+
+@dataclass(slots=True)
+class AgentConfigSnapshot:
+    system_prompt: str
+    welcome_message: str
+    conversation_rules: str
+    llm_provider: str
+    llm_model: str
+    stt_provider: str
+    tts_provider: str
+    voice_id: str
+    speech_speed: float
+    temperature: float
+    max_tokens: int
+    enable_web_search: bool
+    knowledge_base_ids: list[str]
+    pronunciation_rules: list[dict[str, str]]
+
+
 class VoicePipelineRunner:
     """Orchestrates: STT -> Context (History + KB RAG + Search) -> Streaming LLM -> TTS."""
 
     def __init__(
         self,
-        session: AsyncSession,
+        session: AsyncSession | None,
         agent: Agent,
         config: AgentConfiguration,
         conversation: Conversation,
     ) -> None:
         self.session = session
-        self.agent = agent
-        self.config = config
-        self.conversation = conversation
+        self.conversation_id = str(conversation.id)
+        self.agent = AgentSnapshot(
+            id=str(agent.id),
+            organization_id=str(agent.organization_id),
+            language=str(agent.language or "en-US"),
+        )
+        self.config = AgentConfigSnapshot(
+            system_prompt=str(config.system_prompt or "You are a helpful voice assistant."),
+            welcome_message=str(config.welcome_message or ""),
+            conversation_rules=str(config.conversation_rules or ""),
+            llm_provider=str(config.llm_provider),
+            llm_model=str(config.llm_model),
+            stt_provider=str(config.stt_provider),
+            tts_provider=str(config.tts_provider),
+            voice_id=str(config.voice_id or "default"),
+            speech_speed=float(config.speech_speed or 1.0),
+            temperature=float(config.temperature if config.temperature is not None else 0.4),
+            max_tokens=int(config.max_tokens or 512),
+            enable_web_search=bool(config.enable_web_search),
+            knowledge_base_ids=list(config.knowledge_base_ids or []),
+            pronunciation_rules=list(config.pronunciation_rules or []),
+        )
         self.history: list[dict[str, str]] = []
         self._db_lock = asyncio.Lock()
 
-    async def _ensure_tx_ready(self) -> None:
-        if not self.session.is_active:
-            await self.session.rollback()
-
-    async def _safe_flush(self) -> None:
+    async def _persist_user_message(self, content: str) -> None:
+        msg = ConversationMessage(
+            conversation_id=self.conversation_id,
+            role="user",
+            content=content,
+        )
+        if self.session is None:
+            async with get_session_factory()() as db:
+                db.add(msg)
+                await db.commit()
+            return
         async with self._db_lock:
             try:
-                await self._ensure_tx_ready()
+                if not self.session.is_active:
+                    await self.session.rollback()
+                self.session.add(msg)
                 await self.session.flush()
             except Exception as exc:
-                logger.warning("Session flush recovered via rollback: %s", exc)
+                logger.warning("User message flush recovered via rollback: %s", exc)
                 await self.session.rollback()
 
-    async def _safe_commit(self) -> None:
+    async def _persist_error(self, error_text: str) -> None:
+        if self.session is None:
+            async with get_session_factory()() as db:
+                convo = (
+                    await db.execute(
+                        select(Conversation).where(Conversation.id == self.conversation_id)
+                    )
+                ).scalar_one_or_none()
+                if convo is not None:
+                    convo.error_message = error_text[:500]
+                    convo.status = ConversationStatus.FAILED
+                    await db.commit()
+            return
         async with self._db_lock:
             try:
-                await self._ensure_tx_ready()
+                if not self.session.is_active:
+                    await self.session.rollback()
+                convo = (
+                    await self.session.execute(
+                        select(Conversation).where(Conversation.id == self.conversation_id)
+                    )
+                ).scalar_one_or_none()
+                if convo is not None:
+                    convo.error_message = error_text[:500]
+                    convo.status = ConversationStatus.FAILED
                 await self.session.commit()
             except Exception as exc:
-                logger.warning("Session commit recovered via rollback: %s", exc)
+                logger.warning("Error state commit recovered via rollback: %s", exc)
                 await self.session.rollback()
 
     async def process_turn(
@@ -147,19 +223,7 @@ class VoicePipelineRunner:
             return {"status": "empty", "text": ""}
 
         # Persist user message
-        user_msg = ConversationMessage(
-            conversation_id=self.conversation.id,
-            role="user",
-            content=transcript,
-        )
-        async with self._db_lock:
-            try:
-                await self._ensure_tx_ready()
-                self.session.add(user_msg)
-                await self.session.flush()
-            except Exception as exc:
-                logger.warning("User message flush recovered via rollback: %s", exc)
-                await self.session.rollback()
+        await self._persist_user_message(transcript)
 
         # Priority 1: Date/time + Context; 2: Knowledge Base; 3: Live Web search
         now_str = time.strftime("%A, %B %d, %Y (%I:%M %p)")
@@ -171,15 +235,26 @@ class VoicePipelineRunner:
             system_sections.append(f"Rules:\n{self.config.conversation_rules}")
 
         if self.config.knowledge_base_ids:
-            async with self._db_lock:
-                await self._ensure_tx_ready()
-                kb_hits = await search_knowledge_bases(
-                    self.session,
-                    organization_id=self.agent.organization_id,
-                    knowledge_base_ids=list(self.config.knowledge_base_ids),
-                    query=transcript,
-                    top_k=4,
-                )
+            if self.session is None:
+                async with get_session_factory()() as kb_db:
+                    kb_hits = await search_knowledge_bases(
+                        kb_db,
+                        organization_id=self.agent.organization_id,
+                        knowledge_base_ids=list(self.config.knowledge_base_ids),
+                        query=transcript,
+                        top_k=4,
+                    )
+            else:
+                async with self._db_lock:
+                    if not self.session.is_active:
+                        await self.session.rollback()
+                    kb_hits = await search_knowledge_bases(
+                        self.session,
+                        organization_id=self.agent.organization_id,
+                        knowledge_base_ids=list(self.config.knowledge_base_ids),
+                        query=transcript,
+                        top_k=4,
+                    )
             if kb_hits:
                 citations.extend(kb_hits)
                 kb_context = "\n".join(f"[{h['filename']}] {h['content']}" for h in kb_hits)
@@ -241,9 +316,7 @@ class VoicePipelineRunner:
         except Exception as exc:
             error_text = f"LLM provider '{llm.name}' unavailable: {exc}"
             await emit({"type": "error", "message": error_text})
-            self.conversation.error_message = error_text[:500]
-            self.conversation.status = ConversationStatus.FAILED
-            await self._safe_commit()
+            await self._persist_error(error_text)
             return {"status": "error", "error": error_text}
 
         full_text = "".join(chunks).strip()
@@ -287,7 +360,7 @@ class VoicePipelineRunner:
             self.history.append({"role": "assistant", "content": full_text})
 
         assistant_msg = ConversationMessage(
-            conversation_id=self.conversation.id,
+            conversation_id=self.conversation_id,
             role="assistant",
             content=full_text,
             is_interrupted=interrupted,
@@ -298,25 +371,54 @@ class VoicePipelineRunner:
             citations=citations,
             tool_calls=tool_events,
         )
-        async with self._db_lock:
-            try:
-                await self._ensure_tx_ready()
-                self.session.add(assistant_msg)
-                self.conversation.llm_provider = llm.name
-                self.conversation.stt_provider = self.config.stt_provider
-                self.conversation.tts_provider = self.config.tts_provider
-                if latency.stt_ms is not None:
-                    self.conversation.avg_stt_latency_ms = latency.stt_ms
-                if latency.llm_ttft_ms is not None:
-                    self.conversation.avg_llm_ttft_ms = latency.llm_ttft_ms
-                if latency.tts_ttfb_ms is not None:
-                    self.conversation.avg_tts_ttfb_ms = latency.tts_ttfb_ms
-                if latency.total_ms is not None:
-                    self.conversation.avg_total_latency_ms = latency.total_ms
-                await self.session.commit()
-            except Exception as exc:
-                logger.warning("Turn completion commit recovered via rollback: %s", exc)
-                await self.session.rollback()
+        if self.session is None:
+            async with get_session_factory()() as db:
+                db.add(assistant_msg)
+                convo = (
+                    await db.execute(
+                        select(Conversation).where(Conversation.id == self.conversation_id)
+                    )
+                ).scalar_one_or_none()
+                if convo is not None:
+                    convo.llm_provider = llm.name
+                    convo.stt_provider = self.config.stt_provider
+                    convo.tts_provider = self.config.tts_provider
+                    if latency.stt_ms is not None:
+                        convo.avg_stt_latency_ms = latency.stt_ms
+                    if latency.llm_ttft_ms is not None:
+                        convo.avg_llm_ttft_ms = latency.llm_ttft_ms
+                    if latency.tts_ttfb_ms is not None:
+                        convo.avg_tts_ttfb_ms = latency.tts_ttfb_ms
+                    if latency.total_ms is not None:
+                        convo.avg_total_latency_ms = latency.total_ms
+                await db.commit()
+        else:
+            async with self._db_lock:
+                try:
+                    if not self.session.is_active:
+                        await self.session.rollback()
+                    self.session.add(assistant_msg)
+                    convo = (
+                        await self.session.execute(
+                            select(Conversation).where(Conversation.id == self.conversation_id)
+                        )
+                    ).scalar_one_or_none()
+                    if convo is not None:
+                        convo.llm_provider = llm.name
+                        convo.stt_provider = self.config.stt_provider
+                        convo.tts_provider = self.config.tts_provider
+                        if latency.stt_ms is not None:
+                            convo.avg_stt_latency_ms = latency.stt_ms
+                        if latency.llm_ttft_ms is not None:
+                            convo.avg_llm_ttft_ms = latency.llm_ttft_ms
+                        if latency.tts_ttfb_ms is not None:
+                            convo.avg_tts_ttfb_ms = latency.tts_ttfb_ms
+                        if latency.total_ms is not None:
+                            convo.avg_total_latency_ms = latency.total_ms
+                    await self.session.commit()
+                except Exception as exc:
+                    logger.warning("Turn completion commit recovered via rollback: %s", exc)
+                    await self.session.rollback()
 
         await emit(
             {

@@ -205,44 +205,43 @@ async def webrtc_offer(
     ),
 ) -> dict[str, object]:
     """Negotiate WebRTC SDP offer/answer and attach Pipecat real-time pipeline."""
-    call_db = get_session_factory()()
-    convo = (
-        await call_db.execute(
-            select(Conversation).where(
-                Conversation.id == req.session_id,
-                Conversation.organization_id == ctx.organization.id,
+    async with get_session_factory()() as db:
+        convo = (
+            await db.execute(
+                select(Conversation).where(
+                    Conversation.id == req.session_id,
+                    Conversation.organization_id == ctx.organization.id,
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if convo is None or not convo.agent_id:
-        await call_db.close()
-        raise NotFoundError("Conversation session")
+        ).scalar_one_or_none()
+        if convo is None or not convo.agent_id:
+            raise NotFoundError("Conversation session")
 
-    agent = (
-        await call_db.execute(
-            select(Agent)
-            .options(selectinload(Agent.configuration))
-            .where(Agent.id == convo.agent_id, Agent.organization_id == ctx.organization.id)
-        )
-    ).scalar_one_or_none()
-    if agent is None:
-        await call_db.close()
-        raise NotFoundError("Agent")
+        agent = (
+            await db.execute(
+                select(Agent)
+                .options(selectinload(Agent.configuration))
+                .where(Agent.id == convo.agent_id, Agent.organization_id == ctx.organization.id)
+            )
+        ).scalar_one_or_none()
+        if agent is None:
+            raise NotFoundError("Agent")
 
-    agent_cfg = agent.configuration or AgentConfiguration(agent_id=agent.id)
-    if req.language:
-        agent.language = req.language
-    if req.voice_id and req.voice_id != "default":
-        agent_cfg.voice_id = req.voice_id
+        agent_cfg = agent.configuration or AgentConfiguration(agent_id=agent.id)
+        if req.language:
+            agent.language = req.language
+        if req.voice_id and req.voice_id != "default":
+            agent_cfg.voice_id = req.voice_id
 
-    runner = VoicePipelineRunner(call_db, agent, agent_cfg, convo)
+        runner = VoicePipelineRunner(None, agent, agent_cfg, convo)
+
     return await webrtc_manager.handle_offer(
         sdp=req.sdp,
         sdp_type=req.type,
         pc_id=req.pc_id,
         session_id=req.session_id,
         runner=runner,
-        db_session=call_db,
+        db_session=None,
     )
 
 

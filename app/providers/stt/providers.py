@@ -1,5 +1,6 @@
 """STT providers: faster-whisper (default OSS), whisper.cpp, optional OpenAI/Deepgram."""
 
+import asyncio
 import importlib.util
 import io
 import tempfile
@@ -61,12 +62,16 @@ class FasterWhisperSTTProvider(STTProvider):
             raise ProviderConfigurationError(
                 "faster-whisper is not installed. Install optional voice dependencies."
             )
-        model = self._load_model()
-        audio_input = _decode_audio_for_whisper(audio_bytes)
-        segments, _info = model.transcribe(  # type: ignore[attr-defined]
-            audio_input, language=language.split("-")[0]
-        )
-        return " ".join(seg.text.strip() for seg in segments).strip()
+
+        def _run_sync() -> str:
+            model = self._load_model()
+            audio_input = _decode_audio_for_whisper(audio_bytes)
+            segments, _info = model.transcribe(  # type: ignore[attr-defined]
+                audio_input, language=language.split("-")[0]
+            )
+            return " ".join(seg.text.strip() for seg in segments).strip()
+
+        return await asyncio.to_thread(_run_sync)
 
     async def health_check(self) -> ProviderHealth:
         installed = importlib.util.find_spec("faster_whisper") is not None
@@ -245,15 +250,19 @@ class TinyASRSTTProvider(STTProvider):
             raise ProviderConfigurationError(
                 "Tiny ASR requires TINY_ASR_URL or faster-whisper installed."
             )
-        if self._model is None:
-            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
-            self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
-        audio_input = _decode_audio_for_whisper(audio_bytes)
-        segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
-            audio_input, language=language.split("-")[0], beam_size=1
-        )
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        def _run_sync() -> str:
+            if self._model is None:
+                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+                self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+            audio_input = _decode_audio_for_whisper(audio_bytes)
+            segments, _info = self._model.transcribe(  # type: ignore[attr-defined]
+                audio_input, language=language.split("-")[0], beam_size=1
+            )
+            return " ".join(seg.text.strip() for seg in segments).strip()
+
+        return await asyncio.to_thread(_run_sync)
 
     async def health_check(self) -> ProviderHealth:
         if self.server_url:

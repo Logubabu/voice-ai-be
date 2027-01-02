@@ -2,8 +2,9 @@
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -31,8 +32,10 @@ def get_engine() -> AsyncEngine:
     if _engine is None:
         settings = get_settings()
         _ensure_sqlite_dir(settings.database_url)
-        connect_args = (
-            {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+        connect_args: dict[str, Any] = (
+            {"check_same_thread": False, "timeout": 30}
+            if settings.database_url.startswith("sqlite")
+            else {}
         )
         kwargs: dict[str, object] = {"echo": settings.debug, "connect_args": connect_args}
         if not settings.database_url.startswith("sqlite"):
@@ -40,6 +43,16 @@ def get_engine() -> AsyncEngine:
             kwargs["max_overflow"] = 20
             kwargs["pool_pre_ping"] = True
         _engine = create_async_engine(settings.database_url, **kwargs)
+        if settings.database_url.startswith("sqlite"):
+
+            @event.listens_for(_engine.sync_engine, "connect")
+            def _set_sqlite_pragma(dbapi_conn: Any, _conn_record: Any) -> None:
+                cursor = dbapi_conn.cursor()
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA busy_timeout=30000")
+                cursor.close()
+
     return _engine
 
 

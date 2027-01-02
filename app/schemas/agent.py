@@ -14,6 +14,10 @@ class AgentConfigInput(BaseModel):
     llm_model: str = "llama3.2:3b"
     stt_provider: str = "faster_whisper"
     tts_provider: str = "piper"
+    stt_fallback_providers: list[str] = Field(default_factory=list)
+    llm_fallback_providers: list[str] = Field(default_factory=list)
+    tts_fallback_providers: list[str] = Field(default_factory=list)
+    provider_timeout_seconds: float = Field(default=8.0, ge=1.0, le=60.0)
     voice_id: str = "default"
     speech_speed: float = Field(default=1.0, ge=0.5, le=2.0)
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)

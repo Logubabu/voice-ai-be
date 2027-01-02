@@ -7,6 +7,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -151,3 +152,24 @@ class AuditLog(Base, IdMixin, TimestampMixin):
     resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class ProviderSwitchLog(Base, IdMixin, TimestampMixin):
+    """Audit record of automatic mid-call provider failover events."""
+
+    __tablename__ = "provider_switch_logs"
+
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    category: Mapped[str] = mapped_column(String(20), index=True, nullable=False)  # stt | llm | tts
+    from_provider: Mapped[str] = mapped_column(String(60), nullable=False)
+    to_provider: Mapped[str] = mapped_column(String(60), nullable=False)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)

@@ -15,11 +15,13 @@ from app.core.constants import ConversationStatus
 from app.database.session import get_session_factory
 from app.models.agent import Agent, AgentConfiguration
 from app.models.conversation import Conversation, ConversationMessage
+from app.models.platform import ProviderSwitchLog
 from app.providers.llm.providers import build_llm_provider
 from app.providers.search.providers import build_search_provider
 from app.providers.stt.providers import build_stt_provider
 from app.providers.tts.providers import build_tts_provider
 from app.rag.service import search_knowledge_bases
+from app.voice.failover import circuit_breakers, ordered_provider_chain
 from app.voice.metrics import LatencyRecorder
 from app.voice.pronunciation import apply_pronunciation_rules
 
@@ -101,6 +103,10 @@ class AgentConfigSnapshot:
     llm_model: str
     stt_provider: str
     tts_provider: str
+    stt_fallback_providers: list[str]
+    llm_fallback_providers: list[str]
+    tts_fallback_providers: list[str]
+    provider_timeout_seconds: float
     voice_id: str
     speech_speed: float
     temperature: float
@@ -135,6 +141,12 @@ class VoicePipelineRunner:
             llm_model=str(config.llm_model),
             stt_provider=str(config.stt_provider),
             tts_provider=str(config.tts_provider),
+            stt_fallback_providers=list(getattr(config, "stt_fallback_providers", None) or []),
+            llm_fallback_providers=list(getattr(config, "llm_fallback_providers", None) or []),
+            tts_fallback_providers=list(getattr(config, "tts_fallback_providers", None) or []),
+            provider_timeout_seconds=float(
+                getattr(config, "provider_timeout_seconds", None) or 8.0
+            ),
             voice_id=str(config.voice_id or "default"),
             speech_speed=float(config.speech_speed or 1.0),
             temperature=float(config.temperature if config.temperature is not None else 0.4),
@@ -197,6 +209,50 @@ class VoicePipelineRunner:
                 logger.warning("Error state commit recovered via rollback: %s", exc)
                 await self.session.rollback()
 
+    async def _record_switch(
+        self,
+        *,
+        category: str,
+        from_provider: str,
+        to_provider: str,
+        reason: str,
+        latency_ms: float | None,
+        emit: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
+    ) -> None:
+        await emit(
+            {
+                "type": "provider_switched",
+                "category": category,
+                "from_provider": from_provider,
+                "to_provider": to_provider,
+                "reason": reason[:120],
+            }
+        )
+        row = ProviderSwitchLog(
+            organization_id=self.agent.organization_id,
+            agent_id=self.agent.id,
+            conversation_id=self.conversation_id,
+            category=category,
+            from_provider=from_provider,
+            to_provider=to_provider,
+            reason=reason[:255],
+            latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
+        )
+        if self.session is None:
+            async with get_session_factory()() as db:
+                db.add(row)
+                await db.commit()
+            return
+        async with self._db_lock:
+            try:
+                if not self.session.is_active:
+                    await self.session.rollback()
+                self.session.add(row)
+                await self.session.flush()
+            except Exception as exc:
+                logger.warning("Switch log flush recovered via rollback: %s", exc)
+                await self.session.rollback()
+
     async def process_turn(
         self,
         *,
@@ -211,13 +267,51 @@ class VoicePipelineRunner:
         citations: list[dict[str, Any]] = []
         tool_events: list[dict[str, Any]] = []
 
+        timeout_s = max(1.0, self.config.provider_timeout_seconds)
         transcript = (user_text or "").strip()
+        active_stt = self.config.stt_provider
         if audio_bytes:
-            stt_start = time.perf_counter()
-            stt = build_stt_provider(self.config.stt_provider)
-            transcript = await stt.transcribe(audio_bytes, language=self.agent.language)
-            recorder.record_stt((time.perf_counter() - stt_start) * 1000)
-            await emit({"type": "transcript", "role": "user", "text": transcript})
+            stt_chain = ordered_provider_chain(
+                self.config.stt_provider, self.config.stt_fallback_providers
+            )
+            stt_candidates = [p for p in stt_chain if circuit_breakers.is_available("stt", p)] or [
+                stt_chain[0]
+            ]
+            last_stt_err: Exception | None = None
+            prev_failed_stt: str | None = None
+            for stt_name in stt_candidates:
+                stt_start = time.perf_counter()
+                try:
+                    stt = build_stt_provider(stt_name)
+                    transcript = await asyncio.wait_for(
+                        stt.transcribe(audio_bytes, language=self.agent.language),
+                        timeout=timeout_s,
+                    )
+                    stt_ms = (time.perf_counter() - stt_start) * 1000
+                    circuit_breakers.record_success("stt", stt_name, stt_ms)
+                    recorder.record_stt(stt_ms)
+                    active_stt = stt_name
+                    if prev_failed_stt is not None:
+                        await self._record_switch(
+                            category="stt",
+                            from_provider=prev_failed_stt,
+                            to_provider=stt_name,
+                            reason=str(last_stt_err or "failover"),
+                            latency_ms=stt_ms,
+                            emit=emit,
+                        )
+                    await emit({"type": "transcript", "role": "user", "text": transcript})
+                    break
+                except Exception as exc:
+                    stt_ms = (time.perf_counter() - stt_start) * 1000
+                    circuit_breakers.record_failure("stt", stt_name, str(exc))
+                    last_stt_err = exc
+                    prev_failed_stt = stt_name
+            else:
+                error_text = f"All STT providers failed: {last_stt_err}"
+                await emit({"type": "error", "message": error_text})
+                await self._persist_error(error_text)
+                return {"status": "error", "error": error_text}
 
         if not transcript:
             return {"status": "empty", "text": ""}
@@ -292,53 +386,120 @@ class VoicePipelineRunner:
             {"role": "user", "content": transcript},
         ]
 
-        llm = build_llm_provider(self.config.llm_provider)
-        llm_start = time.perf_counter()
+        llm_chain = ordered_provider_chain(
+            self.config.llm_provider, self.config.llm_fallback_providers
+        )
+        llm_candidates = [p for p in llm_chain if circuit_breakers.is_available("llm", p)] or [
+            llm_chain[0]
+        ]
+        active_llm = llm_candidates[0]
         chunks: list[str] = []
         interrupted = False
+        last_llm_err: Exception | None = None
+        prev_failed_llm: str | None = None
+        llm_succeeded = False
 
-        try:
-            stream_iter: AsyncIterator[str] = llm.stream(
-                messages,
-                model=self.config.llm_model,
-                temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
-            )
-            async for token in stream_iter:
-                if cancel_event.is_set():
-                    interrupted = True
-                    await emit({"type": "interrupted", "message": "Response cancelled by user."})
-                    break
-                recorder.record_llm_first_token((time.perf_counter() - llm_start) * 1000)
-                formatted = apply_pronunciation_rules(token, list(self.config.pronunciation_rules))
-                chunks.append(formatted)
-                await emit({"type": "assistant_delta", "text": formatted})
-        except Exception as exc:
-            error_text = f"LLM provider '{llm.name}' unavailable: {exc}"
+        for llm_name in llm_candidates:
+            llm_start = time.perf_counter()
+            llm = build_llm_provider(llm_name)
+            attempt_messages = list(messages)
+            if chunks:
+                # Continue naturally from partial output without repeating already-emitted text
+                attempt_messages.append({"role": "assistant", "content": "".join(chunks)})
+                attempt_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Continue your reply smoothly from where you left off "
+                            "without repeating."
+                        ),
+                    }
+                )
+            try:
+                stream_iter: AsyncIterator[str] = llm.stream(
+                    attempt_messages,
+                    model=self.config.llm_model,
+                    temperature=self.config.temperature,
+                    max_tokens=self.config.max_tokens,
+                )
+                async for token in stream_iter:
+                    if cancel_event.is_set():
+                        interrupted = True
+                        await emit(
+                            {"type": "interrupted", "message": "Response cancelled by user."}
+                        )
+                        break
+                    recorder.record_llm_first_token((time.perf_counter() - llm_start) * 1000)
+                    formatted = apply_pronunciation_rules(
+                        token, list(self.config.pronunciation_rules)
+                    )
+                    chunks.append(formatted)
+                    await emit({"type": "assistant_delta", "text": formatted})
+                llm_ms = (time.perf_counter() - llm_start) * 1000
+                circuit_breakers.record_success("llm", llm_name, llm_ms)
+                active_llm = llm_name
+                if prev_failed_llm is not None:
+                    await self._record_switch(
+                        category="llm",
+                        from_provider=prev_failed_llm,
+                        to_provider=llm_name,
+                        reason=str(last_llm_err or "failover"),
+                        latency_ms=llm_ms,
+                        emit=emit,
+                    )
+                llm_succeeded = True
+                break
+            except Exception as exc:
+                circuit_breakers.record_failure("llm", llm_name, str(exc))
+                last_llm_err = exc
+                prev_failed_llm = llm_name
+
+        if not llm_succeeded and not chunks:
+            error_text = f"LLM provider '{active_llm}' unavailable: {last_llm_err}"
             await emit({"type": "error", "message": error_text})
             await self._persist_error(error_text)
             return {"status": "error", "error": error_text}
 
         full_text = "".join(chunks).strip()
 
-        # Synthesize TTS audio whenever response text is produced and not interrupted
+        # Synthesize TTS audio using ordered failover chain + circuit breaker
         tts_available = False
+        active_tts = self.config.tts_provider
         if full_text and not interrupted:
-            tts_candidates = (
-                [self.config.tts_provider, "piper"]
-                if self.config.tts_provider != "piper"
-                else ["piper"]
+            tts_chain = ordered_provider_chain(
+                self.config.tts_provider, self.config.tts_fallback_providers
             )
+            tts_candidates = [p for p in tts_chain if circuit_breakers.is_available("tts", p)] or [
+                tts_chain[0]
+            ]
             last_err: Exception | None = None
+            prev_failed_tts: str | None = None
             for tts_name in tts_candidates:
+                tts_start = time.perf_counter()
                 try:
                     tts = build_tts_provider(tts_name)
-                    tts_start = time.perf_counter()
-                    audio_out = await tts.synthesize(
-                        full_text, voice_id=self.config.voice_id, speed=self.config.speech_speed
+                    audio_out = await asyncio.wait_for(
+                        tts.synthesize(
+                            full_text,
+                            voice_id=self.config.voice_id,
+                            speed=self.config.speech_speed,
+                        ),
+                        timeout=timeout_s,
                     )
-                    recorder.record_tts_first_audio((time.perf_counter() - tts_start) * 1000)
+                    tts_ms = (time.perf_counter() - tts_start) * 1000
+                    circuit_breakers.record_success("tts", tts_name, tts_ms)
+                    recorder.record_tts_first_audio(tts_ms)
                     tts_available = True
+                    active_tts = tts_name
+                    if prev_failed_tts is not None:
+                        await self._record_switch(
+                            category="tts",
+                            from_provider=prev_failed_tts,
+                            to_provider=tts_name,
+                            reason=str(last_err or "failover"),
+                            latency_ms=tts_ms,
+                            emit=emit,
+                        )
                     import base64
 
                     await emit(
@@ -350,7 +511,9 @@ class VoicePipelineRunner:
                     )
                     break
                 except Exception as exc:
+                    circuit_breakers.record_failure("tts", tts_name, str(exc))
                     last_err = exc
+                    prev_failed_tts = tts_name
             if not tts_available and last_err is not None:
                 await emit({"type": "warning", "message": f"TTS unavailable: {last_err}"})
 
@@ -380,9 +543,9 @@ class VoicePipelineRunner:
                     )
                 ).scalar_one_or_none()
                 if convo is not None:
-                    convo.llm_provider = llm.name
-                    convo.stt_provider = self.config.stt_provider
-                    convo.tts_provider = self.config.tts_provider
+                    convo.llm_provider = active_llm
+                    convo.stt_provider = active_stt
+                    convo.tts_provider = active_tts
                     if latency.stt_ms is not None:
                         convo.avg_stt_latency_ms = latency.stt_ms
                     if latency.llm_ttft_ms is not None:
@@ -404,9 +567,9 @@ class VoicePipelineRunner:
                         )
                     ).scalar_one_or_none()
                     if convo is not None:
-                        convo.llm_provider = llm.name
-                        convo.stt_provider = self.config.stt_provider
-                        convo.tts_provider = self.config.tts_provider
+                        convo.llm_provider = active_llm
+                        convo.stt_provider = active_stt
+                        convo.tts_provider = active_tts
                         if latency.stt_ms is not None:
                             convo.avg_stt_latency_ms = latency.stt_ms
                         if latency.llm_ttft_ms is not None:

@@ -62,6 +62,10 @@ class AgentConfiguration(Base, IdMixin, TimestampMixin):
     tts_provider: Mapped[str] = mapped_column(
         String(50), default=TTSProviderName.PIPER, nullable=False
     )
+    stt_fallback_providers: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    llm_fallback_providers: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    tts_fallback_providers: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    provider_timeout_seconds: Mapped[float] = mapped_column(Float, default=8.0, nullable=False)
     voice_id: Mapped[str] = mapped_column(String(120), default="default", nullable=False)
     speech_speed: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
 
